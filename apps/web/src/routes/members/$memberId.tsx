@@ -6,8 +6,13 @@ import {
   CircleDollarSign,
   LayoutGrid,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo } from "react";
 import { apolloCollectionUrl } from "@objekt-stats/stats";
+import {
+  TrendChart,
+  type TrendChartMember,
+  type TrendChartRound,
+} from "../../components/TrendChart";
 import { getMemberDetail } from "../../lib/server/queries";
 
 export const Route = createFileRoute("/members/$memberId")({
@@ -39,7 +44,74 @@ export const Route = createFileRoute("/members/$memberId")({
 
 function MemberDetailPage() {
   const data = Route.useLoaderData();
-  const [chartMetric, setChartMetric] = useState<"buyers" | "mints">("buyers");
+
+  const popHistory = useMemo(() => {
+    if (!data) return [];
+    const minBuyers = data.member.artistId === "artms" ? 50 : 150;
+    return [...data.roundHistory]
+      .filter((r) => r.includeInPopularity && r.roundUniqueBuyers >= minBuyers)
+      .reverse();
+  }, [data]);
+
+  const chartRounds = useMemo<TrendChartRound[]>(
+    () =>
+      popHistory.map((r) => ({
+        slug: r.roundSlug,
+        title: r.title,
+        season: r.season,
+        objektClass: r.objektClass,
+        startAt: r.startAt,
+        totalMints: r.roundTotalMints,
+        uniqueBuyers: r.roundUniqueBuyers,
+        participatingMembers: r.participatingMembers,
+      })),
+    [popHistory],
+  );
+
+  const chartMembers = useMemo<TrendChartMember[]>(() => {
+    if (!data) return [];
+    return [
+      {
+        id: data.member.id,
+        code: data.member.code,
+        name: data.member.name,
+        hexColor: data.member.hexColor,
+        avgRelativeIndex:
+          popHistory.length > 0
+            ? popHistory.reduce((s, r) => s + r.relativeIndex, 0) /
+              popHistory.length
+            : null,
+        avgBuyersRelativeIndex:
+          popHistory.length > 0
+            ? popHistory.reduce((s, r) => s + r.uniqueBuyersRelativeIndex, 0) /
+              popHistory.length
+            : null,
+        history: popHistory.map((r) => ({
+          roundSlug: r.roundSlug,
+          rank: r.rank,
+          uniqueBuyersRank: r.uniqueBuyersRank,
+          relativeIndex: r.relativeIndex,
+          uniqueBuyersRelativeIndex: r.uniqueBuyersRelativeIndex,
+          mintCount: r.mintCount,
+          uniqueBuyers: r.uniqueBuyers,
+          sharePct: r.sharePct,
+          isAnomaly: r.isAnomaly,
+          anomalyDirection: r.anomalyDirection,
+        })),
+      },
+    ];
+  }, [data, popHistory]);
+
+  const chartEvents = useMemo(
+    () =>
+      (data?.events ?? []).map((e) => ({
+        id: e.id,
+        eventDate: e.eventDate,
+        category: e.category,
+        title: e.title,
+      })),
+    [data],
+  );
 
   if (!data) {
     return (
@@ -67,10 +139,6 @@ function MemberDetailPage() {
     gridSummary,
     memberEarnings,
   } = data;
-  const minBuyers = member.artistId === "artms" ? 50 : 150;
-  const popHistory = [...roundHistory]
-    .filter((r) => r.includeInPopularity && r.roundUniqueBuyers >= minBuyers)
-    .reverse(); // chronological for trajectory chart
   const totalMints =
     totalIndexedMints > 0
       ? totalIndexedMints
@@ -99,8 +167,6 @@ function MemberDetailPage() {
       : "—";
   const avgMintsPerBuyer =
     popBuyersSum > 0 ? `${(popMintsSum / popBuyersSum).toFixed(2)}×` : "—";
-
-  const maxRank = member.artistId === "artms" ? 5 : 24;
 
   return (
     <div className="space-y-8">
@@ -293,114 +359,15 @@ function MemberDetailPage() {
         </section>
       )}
 
-      {/* Career Rank Trajectory Chart */}
+      {/* Career Rank & Demand Index Trajectory Chart */}
       {popHistory.length >= 2 && (
-        <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-white">
-                Rank Trajectory Across Paid Popularity Rounds
-              </h2>
-              <p className="text-xs text-zinc-400">
-                Higher is better (#1 at top). White-ringed dots indicate
-                statistically flagged surges or drops.
-              </p>
-            </div>
-            <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setChartMetric("buyers")}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
-                  chartMetric === "buyers"
-                    ? "bg-white text-zinc-950"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                Buyers Rank
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartMetric("mints")}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
-                  chartMetric === "mints"
-                    ? "bg-white text-zinc-950"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                Mints Rank
-              </button>
-            </div>
-          </div>
-          <div className="w-full overflow-x-auto">
-            <svg viewBox="0 0 760 210" className="w-full min-w-[480px] h-52">
-              {[1, Math.round(maxRank / 2), maxRank].map((tick) => {
-                const y = 20 + ((tick - 1) / Math.max(1, maxRank - 1)) * 150;
-                return (
-                  <g key={tick}>
-                    <line
-                      x1={42}
-                      x2={740}
-                      y1={y}
-                      y2={y}
-                      stroke="#27272a"
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={34}
-                      y={y + 3.5}
-                      textAnchor="end"
-                      fill="#71717a"
-                      fontSize={10}
-                      fontFamily="monospace"
-                    >
-                      #{tick}
-                    </text>
-                  </g>
-                );
-              })}
-
-              <path
-                d={popHistory
-                  .map((r, i) => {
-                    const rankVal =
-                      chartMetric === "buyers" ? r.uniqueBuyersRank : r.rank;
-                    const x =
-                      52 + (i / Math.max(1, popHistory.length - 1)) * 676;
-                    const y =
-                      20 + ((rankVal - 1) / Math.max(1, maxRank - 1)) * 150;
-                    return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-                  })
-                  .join(" ")}
-                fill="none"
-                stroke={member.hexColor}
-                strokeWidth={2.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-
-              {popHistory.map((r, i) => {
-                const rankVal =
-                  chartMetric === "buyers" ? r.uniqueBuyersRank : r.rank;
-                const x = 52 + (i / Math.max(1, popHistory.length - 1)) * 676;
-                const y =
-                  20 + ((rankVal - 1) / Math.max(1, maxRank - 1)) * 150;
-                return (
-                  <circle
-                    key={r.roundSlug}
-                    cx={x}
-                    cy={y}
-                    r={r.isAnomaly ? 5.5 : 4}
-                    fill={member.hexColor}
-                    stroke={r.isAnomaly ? "#ffffff" : "#09090b"}
-                    strokeWidth={2}
-                  >
-                    <title>{`${r.title} (${r.startAt.slice(0, 10)}): Buyers #${r.uniqueBuyersRank} (${r.uniqueBuyers} buyers) · Mints #${r.rank} (${r.mintCount} mints, ${r.mintsPerBuyer.toFixed(1)}/buyer)`}</title>
-                  </circle>
-                );
-              })}
-            </svg>
-          </div>
-        </section>
+        <TrendChart
+          rounds={chartRounds}
+          members={chartMembers}
+          events={chartEvents}
+          artistId={member.artistId}
+          singleMemberMode
+        />
       )}
 
       {/* Class Breakdown (FCO vs DCO vs PCO) & Flagged Surges/Drops */}
