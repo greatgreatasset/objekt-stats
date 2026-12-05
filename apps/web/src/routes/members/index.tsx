@@ -17,6 +17,7 @@ type SortKey =
   | "buyersIndex"
   | "relIndex"
   | "rolling5"
+  | "uniqueBuyers"
   | "buyers"
   | "mints"
   | "avgBuyersRank"
@@ -174,6 +175,13 @@ function MembersPage() {
     const list = [...displayMembers];
     if (sortBy === "order") {
       return list.sort((a, b) => a.memberOrder - b.memberOrder);
+    }
+    if (sortBy === "uniqueBuyers") {
+      return list.sort(
+        (a, b) =>
+          (b.uniquePaidBuyers ?? -1) - (a.uniquePaidBuyers ?? -1) ||
+          a.memberOrder - b.memberOrder,
+      );
     }
     if (sortBy === "buyers") {
       return list.sort(
@@ -370,6 +378,7 @@ function MembersPage() {
                 [
                   ["buyersIndex", "Buyers Index"],
                   ["relIndex", "Mints Index"],
+                  ["uniqueBuyers", "Unique Buyers"],
                   ["buyers", "Buyers/Round"],
                   ["mints", "Mints"],
                   ["rolling5", "Rolling-5"],
@@ -414,6 +423,23 @@ function MembersPage() {
                   </button>
                 </th>
                 <th className="px-3 py-3 text-right">Rounds</th>
+                <th
+                  className="px-3 py-3 text-right"
+                  title="All-time distinct COSMO wallets with ≥1 paid digital mint for this member (Polygon + Abstract)"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSortBy("uniqueBuyers")}
+                    className={`inline-flex items-center justify-end gap-1 uppercase tracking-wide hover:text-white ${
+                      sortBy === "uniqueBuyers" ? "text-white" : ""
+                    }`}
+                  >
+                    Unique Buyers
+                    {sortBy === "uniqueBuyers" && (
+                      <ArrowDown className="h-3 w-3" />
+                    )}
+                  </button>
+                </th>
                 <th
                   className="px-3 py-3 text-right"
                   title="Average unique buying wallets per qualifying popularity round this member appeared in"
@@ -568,6 +594,24 @@ function MembersPage() {
                     </td>
                     <td
                       className="px-3 py-3 text-right font-mono text-sm font-semibold text-white tabular-nums"
+                      title={
+                        effectiveWindowMode
+                          ? "Deduplicated unique buyers are computed all-time (not per arbitrary chart window). Switch back to All-Time to view."
+                          : m.uniquePaidBuyers !== null
+                            ? `${m.uniquePaidBuyers.toLocaleString()} all-time distinct paid COSMO wallets (${(m.uniqueAllMinters ?? m.uniquePaidBuyers).toLocaleString()} incl. free/physical${m.buyersSnapshotBlock ? ` · through block #${m.buyersSnapshotBlock.toLocaleString()}` : ""})`
+                            : undefined
+                      }
+                    >
+                      {effectiveWindowMode ? (
+                        <span className="text-zinc-600">—</span>
+                      ) : m.uniquePaidBuyers !== null ? (
+                        m.uniquePaidBuyers.toLocaleString()
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td
+                      className="px-3 py-3 text-right font-mono text-sm text-zinc-200 tabular-nums"
                       title={
                         hasStats && m.roundsCount > 0
                           ? `${m.totalUniqueBuyers.toLocaleString()} cumulative round-buyers ÷ ${m.roundsCount} rounds = ${(m.totalUniqueBuyers / m.roundsCount).toFixed(1)} avg unique buyers/round`

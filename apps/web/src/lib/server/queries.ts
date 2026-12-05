@@ -957,7 +957,34 @@ export const getMembersMatrix = createServerFn({ method: "GET" })
     const roundOrderMap = new Map(popRounds.map((r, i) => [r.slug, i]));
     const eventsWithMembers = await loadArtistEventsWithMembers(db, artistId);
 
+    const memberBuyersMap = new Map<
+      string,
+      {
+        uniquePaidBuyers: number;
+        uniqueAllMinters: number;
+        snapshotBlock: number;
+        snapshotAt: string;
+      }
+    >();
+    try {
+      const mRows = await db
+        .select()
+        .from(memberAllTimeStats)
+        .where(eq(memberAllTimeStats.artistId, artistId));
+      for (const mr of mRows) {
+        memberBuyersMap.set(mr.memberId, {
+          uniquePaidBuyers: mr.uniquePaidBuyers,
+          uniqueAllMinters: mr.uniqueAllMinters,
+          snapshotBlock: mr.snapshotBlock,
+          snapshotAt: mr.snapshotAt,
+        });
+      }
+    } catch {
+      // Graceful before migration 0015 is populated
+    }
+
     const matrix = memberList.map((m) => {
+      const buyerAgg = memberBuyersMap.get(m.id);
       const rows = (statsByMember.get(m.id) ?? []).sort(
         (a, b) =>
           (roundOrderMap.get(a.roundSlug) ?? 0) -
@@ -1015,6 +1042,10 @@ export const getMembersMatrix = createServerFn({ method: "GET" })
         totalMints,
         totalUniqueBuyers,
         avgBuyersPerRound,
+        uniquePaidBuyers: buyerAgg?.uniquePaidBuyers ?? null,
+        uniqueAllMinters: buyerAgg?.uniqueAllMinters ?? null,
+        buyersSnapshotBlock: buyerAgg?.snapshotBlock ?? null,
+        buyersSnapshotAt: buyerAgg?.snapshotAt ?? null,
         avgMintsPerBuyer,
         latestRank: latest?.rank ?? null,
         latestBuyersRank: latest?.uniqueBuyersRank ?? null,
