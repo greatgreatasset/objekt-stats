@@ -39,6 +39,7 @@ function RoundDetailPage() {
   const [copied, setCopied] = useState(false);
   const [metric, setMetric] = useState<"buyers" | "mints">("buyers");
   const [previewSort, setPreviewSort] = useState<"sales" | "member">("sales");
+  const [collectionFilter, setCollectionFilter] = useState<string>("all");
 
   if (!data) {
     return (
@@ -669,30 +670,55 @@ function RoundDetailPage() {
 
       {/* Indexed Objekt Card Previews */}
       {(() => {
-        const basePreviewCols = collections
-          .filter((c) => c.frontImageUrl)
-          .slice(0, 24);
-        if (basePreviewCols.length === 0) return null;
+        const allPreviewCols = collections.filter((c) => c.frontImageUrl);
+        if (allPreviewCols.length === 0) return null;
+
+        const collectionNos = Array.from(
+          new Set(allPreviewCols.map((c) => c.collectionNo)),
+        ).sort((a, b) =>
+          a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+        );
+        const activeCollectionFilter =
+          collectionFilter !== "all" && collectionNos.includes(collectionFilter)
+            ? collectionFilter
+            : "all";
+        const filteredPreviewCols =
+          activeCollectionFilter === "all"
+            ? allPreviewCols
+            : allPreviewCols.filter(
+                (c) => c.collectionNo === activeCollectionFilter,
+              );
 
         const salesRankBySlug = new Map<string, number>();
-        [...basePreviewCols]
+        [...filteredPreviewCols]
           .sort(
             (a, b) =>
-              b.totalMints - a.totalMints || a.memberOrder - b.memberOrder,
+              b.totalMints - a.totalMints ||
+              a.memberOrder - b.memberOrder ||
+              a.collectionNo.localeCompare(b.collectionNo, undefined, {
+                numeric: true,
+              }),
           )
           .forEach((c, idx) => {
             salesRankBySlug.set(c.slug, idx + 1);
           });
 
-        const previewCols = [...basePreviewCols].sort((a, b) =>
+        const previewCols = [...filteredPreviewCols].sort((a, b) =>
           previewSort === "sales"
-            ? b.totalMints - a.totalMints || a.memberOrder - b.memberOrder
+            ? b.totalMints - a.totalMints ||
+              a.memberOrder - b.memberOrder ||
+              a.collectionNo.localeCompare(b.collectionNo, undefined, {
+                numeric: true,
+              })
             : a.memberOrder - b.memberOrder ||
-              a.collectionNo.localeCompare(b.collectionNo),
+              a.collectionNo.localeCompare(b.collectionNo, undefined, {
+                numeric: true,
+              }),
         );
 
-        const distinctCollectionNos = new Set(
-          previewCols.map((c) => c.collectionNo),
+        const distinctCollectionNos = collectionNos.length;
+        const distinctMembersCount = new Set(
+          previewCols.map((c) => c.memberId ?? c.rawMemberName),
         ).size;
         const isArtmsRound = round.artistId === "artms";
         const memberSortLabel = isArtmsRound ? "A1–A5" : "S1–S24";
@@ -708,7 +734,14 @@ function RoundDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <h2 className="text-base font-semibold text-white">
-                  Objekt Previews ({collections.length} collections)
+                  Objekt Previews (
+                  {activeCollectionFilter === "all"
+                    ? `${allPreviewCols.length} collections`
+                    : `${previewCols.length} of ${allPreviewCols.length} collections`}
+                  {distinctCollectionNos > 1
+                    ? ` · ${distinctMembersCount} members`
+                    : ""}
+                  )
                 </h2>
                 <p className="font-mono text-xs text-zinc-400 tabular-nums">
                   {round.unitPriceUsd !== null && round.unitPriceUsd > 0 && (
@@ -729,29 +762,61 @@ function RoundDetailPage() {
                 </p>
               </div>
 
-              <div className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPreviewSort("sales")}
-                  className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
-                    previewSort === "sales"
-                      ? "bg-zinc-800 text-white"
-                      : "text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  Most Sales
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewSort("member")}
-                  className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
-                    previewSort === "member"
-                      ? "bg-zinc-800 text-white"
-                      : "text-zinc-400 hover:text-zinc-100"
-                  }`}
-                >
-                  {memberSortLabel}
-                </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {distinctCollectionNos > 1 && (
+                  <div className="inline-flex flex-wrap rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setCollectionFilter("all")}
+                      className={`rounded-[4px] px-2 py-1 font-medium transition-colors ${
+                        activeCollectionFilter === "all"
+                          ? "bg-zinc-800 text-white"
+                          : "text-zinc-400 hover:text-zinc-100"
+                      }`}
+                    >
+                      All
+                    </button>
+                    {collectionNos.map((no) => (
+                      <button
+                        key={no}
+                        type="button"
+                        onClick={() => setCollectionFilter(no)}
+                        className={`rounded-[4px] px-2 py-1 font-mono font-medium transition-colors ${
+                          activeCollectionFilter === no
+                            ? "bg-zinc-800 text-white"
+                            : "text-zinc-400 hover:text-zinc-100"
+                        }`}
+                      >
+                        {no}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSort("sales")}
+                    className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                      previewSort === "sales"
+                        ? "bg-zinc-800 text-white"
+                        : "text-zinc-400 hover:text-zinc-100"
+                    }`}
+                  >
+                    Most Sales
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSort("member")}
+                    className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                      previewSort === "member"
+                        ? "bg-zinc-800 text-white"
+                        : "text-zinc-400 hover:text-zinc-100"
+                    }`}
+                  >
+                    {memberSortLabel}
+                  </button>
+                </div>
               </div>
             </div>
 

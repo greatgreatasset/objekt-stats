@@ -770,6 +770,42 @@ export const getRoundDetail = createServerFn({ method: "GET" })
       byCollectionSlug: {},
     }));
 
+    const apolloMemberAccum = new Map<
+      string,
+      {
+        apolloSlug: string;
+        totalCopies: number;
+        transferableCopies: number;
+        prices: number[];
+        listingCount: number;
+      }
+    >();
+    for (const c of linkedCols) {
+      if (!c.memberId) continue;
+      const stats = apolloSupply.byCollectionSlug[c.slug];
+      if (!stats) continue;
+      const prev = apolloMemberAccum.get(c.memberId);
+      if (!prev) {
+        apolloMemberAccum.set(c.memberId, {
+          apolloSlug: stats.apolloSlug,
+          totalCopies: stats.totalCopies,
+          transferableCopies: stats.transferableCopies,
+          prices:
+            stats.medianPriceUsd !== null && stats.medianPriceUsd > 0
+              ? [stats.medianPriceUsd]
+              : [],
+          listingCount: stats.listingCount ?? 0,
+        });
+      } else {
+        prev.totalCopies += stats.totalCopies;
+        prev.transferableCopies += stats.transferableCopies;
+        if (stats.medianPriceUsd !== null && stats.medianPriceUsd > 0) {
+          prev.prices.push(stats.medianPriceUsd);
+        }
+        prev.listingCount += stats.listingCount ?? 0;
+      }
+    }
+
     const apolloByMemberId = new Map<
       string,
       {
@@ -781,36 +817,25 @@ export const getRoundDetail = createServerFn({ method: "GET" })
         listingCount: number | null;
       }
     >();
-    for (const c of linkedCols) {
-      if (!c.memberId) continue;
-      const stats = apolloSupply.byCollectionSlug[c.slug];
-      if (!stats) continue;
-      const prev = apolloByMemberId.get(c.memberId);
-      if (!prev) {
-        apolloByMemberId.set(c.memberId, {
-          apolloSlug: stats.apolloSlug,
-          totalCopies: stats.totalCopies,
-          transferableCopies: stats.transferableCopies,
-          transferablePct: stats.transferablePct,
-          medianPriceUsd: stats.medianPriceUsd,
-          listingCount: stats.listingCount,
-        });
-      } else {
-        const totalCopies = prev.totalCopies + stats.totalCopies;
-        const transferableCopies =
-          prev.transferableCopies + stats.transferableCopies;
-        apolloByMemberId.set(c.memberId, {
-          apolloSlug: prev.apolloSlug,
-          totalCopies,
-          transferableCopies,
-          transferablePct:
-            totalCopies > 0
-              ? Math.round((transferableCopies / totalCopies) * 10000) / 100
-              : 0,
-          medianPriceUsd: prev.medianPriceUsd ?? stats.medianPriceUsd,
-          listingCount: (prev.listingCount ?? 0) + (stats.listingCount ?? 0),
-        });
-      }
+    for (const [memberId, acc] of apolloMemberAccum.entries()) {
+      acc.prices.sort((a, b) => a - b);
+      const medianPriceUsd =
+        acc.prices.length > 0
+          ? Math.round(acc.prices[Math.floor(acc.prices.length / 2)]! * 100) /
+            100
+          : null;
+      apolloByMemberId.set(memberId, {
+        apolloSlug: acc.apolloSlug,
+        totalCopies: acc.totalCopies,
+        transferableCopies: acc.transferableCopies,
+        transferablePct:
+          acc.totalCopies > 0
+            ? Math.round((acc.transferableCopies / acc.totalCopies) * 10000) /
+              100
+            : 0,
+        medianPriceUsd,
+        listingCount: acc.listingCount > 0 ? acc.listingCount : null,
+      });
     }
 
     const [abstractSyncRow] = await db
@@ -856,7 +881,7 @@ export const getRoundDetail = createServerFn({ method: "GET" })
           apollo,
         };
       }),
-      collections: linkedCols.slice(0, 48).map((c) => {
+      collections: linkedCols.map((c) => {
         const m = c.memberId ? memberById.get(c.memberId) : undefined;
         const apollo = apolloSupply.byCollectionSlug[c.slug] ?? null;
         return {

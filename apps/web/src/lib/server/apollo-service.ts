@@ -197,7 +197,11 @@ export async function enrichApolloCollectionsWithCache(
     await readCachedApolloCollections(db, allSlugs);
 
   // Also treat a cached Apollo row as stale if our live on-chain mint count already
-  // exceeds its cached `totalCopies` (happens when Apollo was cached mid-drop).
+  // exceeds its cached `totalCopies` (happens when Apollo was cached mid-drop),
+  // with a short cooldown so large multi-card rounds cycle through all stale cards
+  // instead of re-fetching the same batch on consecutive loads.
+  const MIN_STALE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
+  const nowMs = Date.now();
   const staleSet = new Set(baseStaleOrMissing);
   for (const [slug, t] of targetBySlug.entries()) {
     const cached = found[slug];
@@ -207,10 +211,21 @@ export async function enrichApolloCollectionsWithCache(
       t.minExpectedCopies > 0 &&
       cached.totalCopies < t.minExpectedCopies
     ) {
-      staleSet.add(slug);
+      const fetchedMs = cached.fetchedAt ? Date.parse(cached.fetchedAt) : NaN;
+      if (Number.isNaN(fetchedMs) || nowMs - fetchedMs >= MIN_STALE_REFRESH_COOLDOWN_MS) {
+        staleSet.add(slug);
+      }
     }
   }
-  const staleOrMissingSlugs = allSlugs.filter((slug) => staleSet.has(slug));
+  const staleOrMissingSlugs = allSlugs
+    .filter((slug) => staleSet.has(slug))
+    .sort((a, b) => {
+      const ca = found[a];
+      const cb = found[b];
+      if (!ca) return cb ? -1 : 0;
+      if (!cb) return 1;
+      return (ca.fetchedAt ?? "").localeCompare(cb.fetchedAt ?? "");
+    });
 
   const safeCap = Math.min(Math.max(0, maxFetch), 20);
   const toFetch = staleOrMissingSlugs.slice(0, safeCap);
@@ -425,7 +440,7 @@ export async function getRoundApolloSupply(
   maxLiveFetch = 12,
 ): Promise<RoundApolloSupplySummary> {
   const targets: Array<{ colSlug: string; target: ApolloEnrichTarget }> =
-    linkedCols.slice(0, 24).map((c) => {
+    linkedCols.map((c) => {
       const apolloSlug = toApolloSlug(c.season, c.rawMemberName, c.collectionNo);
       return {
         colSlug: c.slug,
