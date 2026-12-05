@@ -149,8 +149,10 @@ export interface OverviewData {
     lastIndexedBlock: number;
     lastIndexedTimestamp: string | null;
     totalTokensIndexed: number;
+    updatedAt?: string | null;
   }>;
   abstractLagMinutes?: number | null;
+  abstractSyncStalled?: boolean;
   calcMeta?: {
     minLeaderboardBuyers: number;
     qualifyingPopularityRoundCount: number;
@@ -290,8 +292,15 @@ function groupOverviewRounds(
   });
 }
 
-function formatSyncAge(lagMinutes: number | null | undefined): string {
+function formatSyncAge(
+  lagMinutes: number | null | undefined,
+  isStalled = false,
+): string {
   if (lagMinutes === null || lagMinutes === undefined) return "Live sync";
+  if (isStalled) {
+    if (lagMinutes < 60) return `Sync stalled · ${lagMinutes}m behind`;
+    return `Sync stalled · ${(lagMinutes / 60).toFixed(1)}h behind`;
+  }
   if (lagMinutes <= 1) return "Synced just now";
   if (lagMinutes < 60) return `Synced ${lagMinutes}m ago`;
   return `Syncing · ${(lagMinutes / 60).toFixed(1)}h behind`;
@@ -410,7 +419,9 @@ export function OverviewView({
       : 0;
   const paidDigitalMints = data.totals.paidDigitalMints ?? 0;
   const abstractChain = data.syncState.find((s) => s.chain === "abstract");
+  const isSyncStalled = Boolean(data.abstractSyncStalled);
   const isCatchingUp =
+    !isSyncStalled &&
     data.abstractLagMinutes !== null &&
     data.abstractLagMinutes !== undefined &&
     data.abstractLagMinutes >= 30;
@@ -443,11 +454,23 @@ export function OverviewView({
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                isCatchingUp ? "bg-amber-400" : "bg-emerald-500/80"
+                isSyncStalled
+                  ? "bg-rose-400"
+                  : isCatchingUp
+                    ? "bg-amber-400"
+                    : "bg-emerald-500/80"
               }`}
             />
-            <span className={isCatchingUp ? "text-amber-400/90" : "text-zinc-400"}>
-              {formatSyncAge(data.abstractLagMinutes)}
+            <span
+              className={
+                isSyncStalled
+                  ? "text-rose-400/90"
+                  : isCatchingUp
+                    ? "text-amber-400/90"
+                    : "text-zinc-400"
+              }
+            >
+              {formatSyncAge(data.abstractLagMinutes, isSyncStalled)}
             </span>
           </div>
         </div>

@@ -389,9 +389,17 @@ export const getArtistOverview = createServerFn({ method: "GET" })
     const absSyncMs = absSyncRow?.lastIndexedTimestamp
       ? Date.parse(absSyncRow.lastIndexedTimestamp)
       : NaN;
+    const nowMs = Date.now();
     const abstractLagMinutes = Number.isNaN(absSyncMs)
       ? null
-      : Math.max(0, Math.round((Date.now() - absSyncMs) / 60_000));
+      : Math.max(0, Math.round((nowMs - absSyncMs) / 60_000));
+    const absUpdatedMs = absSyncRow?.updatedAt
+      ? Date.parse(absSyncRow.updatedAt)
+      : NaN;
+    const abstractSyncStalled =
+      !Number.isNaN(absUpdatedMs) &&
+      nowMs - absUpdatedMs >= 15 * 60_000 &&
+      (abstractLagMinutes ?? 0) >= 15;
 
     const [roundTotals] = await db
       .select({
@@ -602,6 +610,7 @@ export const getArtistOverview = createServerFn({ method: "GET" })
       dropSchedule: dropScheduleData,
       syncState: syncRows,
       abstractLagMinutes,
+      abstractSyncStalled,
       calcMeta: {
         minLeaderboardBuyers: minBuyers,
         qualifyingPopularityRoundCount: Number(

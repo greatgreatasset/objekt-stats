@@ -54,6 +54,13 @@ export const Route = createFileRoute("/api/health")({
         const abstractLagMinutes = Number.isNaN(absTsMs)
           ? null
           : Math.max(0, Math.round((now.getTime() - absTsMs) / 60_000));
+        const absUpdatedMs = absChain?.updatedAt
+          ? Date.parse(absChain.updatedAt)
+          : NaN;
+        const abstractSyncStalled =
+          !Number.isNaN(absUpdatedMs) &&
+          now.getTime() - absUpdatedMs >= 15 * 60_000 &&
+          (abstractLagMinutes ?? 0) >= 15;
 
         return Response.json({
           status: "ok",
@@ -65,6 +72,7 @@ export const Route = createFileRoute("/api/health")({
             maxTokensPerTick: Number(env.SYNC_MAX_TOKENS || "400"),
             liveMintsDedupeTracked: Number(liveDedupeRow?.count ?? 0),
             abstractLagMinutes,
+            abstractSyncStalled,
           },
           counts: {
             artists: Number(artistRow?.count ?? 0),

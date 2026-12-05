@@ -204,9 +204,22 @@ export async function syncAbstractLogs(
         allLogs = [...mintLogs, ...spinLogs];
       }
     } catch (err) {
-      // Auto-halve chunk size if RPC rejects wide range / >10k logs
-      if (chunkSize > 200) {
-        chunkSize = Math.max(200, Math.floor(chunkSize / 2));
+      // Honor RPC-suggested safe range or auto-halve chunk size down to a single block
+      const msg = err instanceof Error ? err.message : String(err);
+      const rangeMatch = /\[\s*0x([0-9a-f]+)\s*,\s*0x([0-9a-f]+)\s*\]/i.exec(msg);
+      if (rangeMatch) {
+        const suggestedEnd = Number(BigInt("0x" + rangeMatch[2]!));
+        if (
+          Number.isSafeInteger(suggestedEnd) &&
+          suggestedEnd >= cursor &&
+          suggestedEnd < end
+        ) {
+          chunkSize = Math.max(1, suggestedEnd - cursor + 1);
+          continue;
+        }
+      }
+      if (chunkSize > 1) {
+        chunkSize = Math.max(1, Math.floor(chunkSize / 2));
         continue;
       }
       throw err;
@@ -342,7 +355,10 @@ export async function syncAbstractLogs(
     cursor = end + 1;
     // Gently recover chunk size after light chunks
     if (allLogs.length < 3_500 && chunkSize < maxChunkSize) {
-      chunkSize = Math.min(maxChunkSize, Math.floor(chunkSize * 1.5));
+      chunkSize = Math.min(
+        maxChunkSize,
+        Math.max(chunkSize + 1, Math.floor(chunkSize * 1.5)),
+      );
     }
   }
 

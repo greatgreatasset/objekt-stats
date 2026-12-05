@@ -1660,6 +1660,38 @@ async function settlePendingTradesInD1(
 }
 
 /**
+ * Parses an RPC-suggested safe block range from log-cap errors such as:
+ * "RPC error: Query returned more than 10000 results. Try with this block range [0x55f4309, 0x55f4361]."
+ */
+export function parseSuggestedRpcEndBlock(
+  message: string,
+  fromBlock: number,
+  currentToBlock: number,
+): number | null {
+  const match = /\[\s*0x([0-9a-f]+)\s*,\s*0x([0-9a-f]+)\s*\]/i.exec(message);
+  if (!match) return null;
+  try {
+    const suggestedTo = Number(BigInt("0x" + match[2]!));
+    if (
+      Number.isSafeInteger(suggestedTo) &&
+      suggestedTo >= fromBlock &&
+      suggestedTo < currentToBlock
+    ) {
+      return suggestedTo;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isRpcRangeLimitError(message: string): boolean {
+  return /more than \d+ results|limit exceeded|too many|response size|block range|10000|query timeout|exceeded/i.test(
+    message,
+  );
+}
+
+/**
  * Automated continuous live sync executed by Cloudflare Workers Cron Trigger.
  * Stays safely within Worker subrequest budgets via `SYNC_MAX_TOKENS` (default 35),
  * deduplicates via `processed_live_mints`, and buffers P2P transfers into
@@ -1702,9 +1734,9 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
     };
   }
 
-  // Fetch all ERC-721 Transfer logs in a single RPC call; halve range if a massive drop hits log caps
+  // Fetch all ERC-721 Transfer logs; honor RPC-suggested safe ranges and adaptively shrink down to a 1-block window
   let allTransferLogs: RpcLog[] = [];
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 14; attempt++) {
     try {
       allTransferLogs = await rpc<RpcLog[]>(rpcUrl, "eth_getLogs", [
         {
@@ -1716,7 +1748,13 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
       ]);
       break;
     } catch (err) {
-      if (attempt < 2 && toBlock - fromBlock > 150) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const suggestedTo = parseSuggestedRpcEndBlock(msg, fromBlock, toBlock);
+      if (suggestedTo !== null) {
+        toBlock = suggestedTo;
+        continue;
+      }
+      if (toBlock > fromBlock && (isRpcRangeLimitError(msg) || attempt < 2)) {
         toBlock = fromBlock + Math.floor((toBlock - fromBlock) / 2);
         continue;
       }
@@ -1918,11 +1956,14 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
 
     await refreshDropScheduleIfStale(db, env.DB).catch(() => 0);
 
+    const nextCursorBlock =
+      toBlock === fromBlock && toBlock < headBlock ? toBlock + 1 : toBlock;
+
     await db
       .insert(syncState)
       .values({
         chain: "abstract",
-        lastIndexedBlock: toBlock,
+        lastIndexedBlock: nextCursorBlock,
         lastIndexedTimestamp: latestLogIso,
         totalTokensIndexed: state?.totalTokensIndexed ?? 0,
         updatedAt: new Date().toISOString(),
@@ -1930,7 +1971,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
       .onConflictDoUpdate({
         target: syncState.chain,
         set: {
-          lastIndexedBlock: toBlock,
+          lastIndexedBlock: nextCursorBlock,
           lastIndexedTimestamp: latestLogIso,
           updatedAt: new Date().toISOString(),
         },
@@ -1938,7 +1979,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
 
     return {
       fromBlock,
-      toBlock,
+      toBlock: nextCursorBlock,
       headBlock,
       tokensResolved: 0,
       trackedMintsAdded: 0,
@@ -2149,11 +2190,13 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   // Only advance cursor past blocks where all pending tokens succeeded cleanly
   const allConsumed = !hasMorePending && minFailedBlock === null;
   const highestBatchBlock = batch[batch.length - 1]!.blockNumber;
+  const consumedCursorBlock =
+    toBlock === fromBlock && toBlock < headBlock ? toBlock + 1 : toBlock;
   const newCursorBlock =
     minFailedBlock !== null
       ? minFailedBlock
       : allConsumed
-        ? toBlock
+        ? consumedCursorBlock
         : highestBatchBlock;
   const newCursorTs =
     minFailedBlock !== null
