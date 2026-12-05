@@ -86,3 +86,46 @@ events:
     title: "ARTMS World Tour — Grand Club Icarus"
     summary: "Extended North America and international tour running from late 2025 through March 2026."
     members: []
+
+  - id: artms-ever01-launch
+    eventDate: "2025-12-18"
+    category: gravity
+    title: "Ever01 Objekt Season Launch"
+    summary: "ARTMS opens the Ever01 COSMO Objekt season (Welcome 100Z & 1st Edition FCO 101–108Z)."
+    members: []
+
+  - id: artms-haseul-hiatus-2026
+    eventDate: "2026-04-09"
+    category: hiatus
+    title: "HaSeul Health Hiatus (Shoulder Surgery)"
+    summary: "Modhaus announces HaSeul will pause group promotions and touring to undergo left shoulder surgery and focus on recovery."
+    members: ["artms-haseul"]
+
+  - id: artms-atom02-launch
+    eventDate: "2026-06-07"
+    category: gravity
+    title: "Atom02 Objekt Season Launch"
+    summary: "ARTMS begins the second COSMO season cycle with Atom02 (Welcome 100Z & 1st Edition FCO 101–108Z) ahead of Hyper-Ego."
+    members: []
+
+  - id: artms-hyper-ego-comeback
+    eventDate: "2026-08-07"
+    category: comeback
+    title: "ARTMS Mini Album — <Hyper-Ego> (Born Stunner / Blue Blood)"
+    summary: "Second mini album featuring double title tracks 'Born Stunner' (pre-released Jul 24) and 'Blue Blood' as a 4-member active lineup."
+    members: ["artms-heejin", "artms-kimlip", "artms-jinsoul", "artms-choerry"]
+
+  - id: artms-blue-blood-tour
+    eventDate: "2026-09-05"
+    endDate: "2026-11-30"
+    category: tour
+    title: "ARTMS World Tour — <Art of BLUE BLOOD>"
+    summary: "Fourth concert tour kicks off in Seoul (Sep 5–6) before touring North America in October and Europe in November."
+    members: ["artms-heejin", "artms-kimlip", "artms-jinsoul", "artms-choerry"]
+
+  - id: artms-haseul-afterglow
+    eventDate: "2026-09-08"
+    category: comeback
+    title: "HaSeul Digital Single — Afterglow"
+    summary: "HaSeul releases solo digital single 'Afterglow' (잔광) during her recovery period."
+    members: ["artms-haseul"]

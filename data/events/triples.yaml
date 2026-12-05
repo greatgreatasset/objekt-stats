@@ -169,3 +169,47 @@ events:
     title: "tripleS msnz [Beyond Beauty] Release"
     summary: "Fan-voted sub-unit project line releases Beyond Beauty alongside seasonal DCO drops."
     members: []
+
+  - id: triples-cream02-launch
+    eventDate: "2026-05-25"
+    category: gravity
+    title: "Cream02 Objekt Season Launch"
+    summary: "COSMO transitions from Binary02 into Cream02 (Welcome 100Z & 1st Edition FCO 101–108Z) ahead of ASSEMBLE26."
+    members: []
+
+  - id: triples-assemble26-love-pop-pt1
+    eventDate: "2026-06-01"
+    category: comeback
+    title: "ASSEMBLE26 <LOVE&POP> pt.1 Comeback (Baby Flower)"
+    summary: "Full 24-member comeback opening the LOVE&POP trilogy with title track 'Baby Flower'."
+    members: []
+
+  - id: triples-andless-world-tour
+    eventDate: "2026-10-10"
+    endDate: "2026-11-26"
+    category: tour
+    title: "tripleS World Tour <ANDLESS> (Seoul Kickoff)"
+    summary: "First-ever full 24-member world tour opens with two nights at Jangchung Arena in Seoul before heading to Asia and North America."
+    members: []
+
+  - id: triples-assemble26-andless
+    eventDate: "2026-10-19"
+    category: comeback
+    title: "ASSEMBLE26 <LOVE&POP> pt.2 — Andless"
+    summary: "Second chapter of the LOVE&POP trilogy releases alongside the <ANDLESS> tour cycle."
+    members: []
+
+  - id: triples-andless-na-tour
+    eventDate: "2026-11-11"
+    endDate: "2026-11-26"
+    category: tour
+    title: "<ANDLESS> North America Tour (First OT24 NA Leg)"
+    summary: "Landmark 6-city North American leg (Toronto, New York, Chicago, Fort Worth, Los Angeles, Vancouver) with all 24 members."
+    members: []
+
+  - id: triples-divine02-launch
+    eventDate: "2026-11-25"
+    category: gravity
+    title: "Divine02 Objekt Season Launch"
+    summary: "COSMO transitions from Cream02 into the Divine02 season (Welcome 100Z & 1st Edition FCO 101–108Z)."
+    members: []

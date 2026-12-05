@@ -234,6 +234,7 @@ export function TrendChart({
   const [pinnedGlobalIdx, setPinnedGlobalIdx] = useState<number | null>(null);
   const [pointerY, setPointerY] = useState<number>(64);
   const [focusedMemberId, setFocusedMemberId] = useState<string | null>(null);
+  const [hoveredEventId, setHoveredEventId] = useState<string | null>(null);
 
   // Brush-zoom state on the main chart
   const [brushState, setBrushState] = useState<{
@@ -544,6 +545,39 @@ export function TrendChart({
     return null;
   }
 
+  // Compute curated events falling inside the currently visible date window BEFORE layout
+  // so the Events button shows exact in-range counts and never shifts chart padding when 0 are visible.
+  const inRangeEventPositions: Array<TrendChartEvent & { pos: number }> = [];
+  if (visibleRounds.length >= 2 && events.length > 0) {
+    const visTimes = visibleRounds.map((r) => parseDateMs(r.startAt));
+    const minT = visTimes[0]!;
+    const maxT = visTimes[visTimes.length - 1]!;
+    const vCount = visibleRounds.length;
+    for (const ev of events) {
+      const evMs = parseDateMs(ev.eventDate);
+      if (evMs < minT - 2 * DAY_MS || evMs > maxT + 2 * DAY_MS) continue;
+      let pos = 0;
+      if (evMs <= minT) {
+        pos = 0;
+      } else if (evMs >= maxT) {
+        pos = vCount - 1;
+      } else {
+        for (let i = 0; i < visTimes.length - 1; i++) {
+          const t0 = visTimes[i]!;
+          const t1 = visTimes[i + 1]!;
+          if (evMs >= t0 && evMs <= t1) {
+            const frac = t1 > t0 ? (evMs - t0) / (t1 - t0) : 0;
+            pos = i + frac;
+            break;
+          }
+        }
+      }
+      inRangeEventPositions.push({ ...ev, pos });
+    }
+    inRangeEventPositions.sort((a, b) => a.eventDate.localeCompare(b.eventDate));
+  }
+  const hasVisibleEventPins = showEvents && inRangeEventPositions.length > 0;
+
   // True 1:1 CSS pixel geometry
   const isCompact = containerWidth < 640;
   const showDirectLabels = !singleMemberMode && containerWidth >= 720 && selectedMembers.length > 0;
@@ -560,7 +594,7 @@ export function TrendChart({
         : 420;
   const padL = 54;
   const padR = showDirectLabels ? 148 : 22;
-  const padT = showEvents ? 30 : 20;
+  const padT = hasVisibleEventPins ? 30 : 20;
   const padB = 52;
   const plotW = Math.max(120, W - padL - padR);
   const plotH = Math.max(120, H - padT - padB);
@@ -608,38 +642,16 @@ export function TrendChart({
     }
   }
 
-  // Accurately interpolate event pins against visible round timestamps
-  const visibleEventPins: Array<TrendChartEvent & { x: number }> = [];
-  if (showEvents && visibleRounds.length >= 2) {
-    const visTimes = visibleRounds.map((r) => parseDateMs(r.startAt));
-    const minT = visTimes[0]!;
-    const maxT = visTimes[visTimes.length - 1]!;
-    for (const ev of events) {
-      const evMs = parseDateMs(ev.eventDate);
-      if (evMs < minT - 2 * DAY_MS || evMs > maxT + 2 * DAY_MS) continue;
-      // Locate bracketing rounds
-      let pos = 0;
-      if (evMs <= minT) {
-        pos = 0;
-      } else if (evMs >= maxT) {
-        pos = visCount - 1;
-      } else {
-        for (let i = 0; i < visTimes.length - 1; i++) {
-          const t0 = visTimes[i]!;
-          const t1 = visTimes[i + 1]!;
-          if (evMs >= t0 && evMs <= t1) {
-            const frac = t1 > t0 ? (evMs - t0) / (t1 - t0) : 0;
-            pos = i + frac;
-            break;
-          }
-        }
-      }
-      visibleEventPins.push({
-        ...ev,
-        x: padL + (pos / Math.max(1, visCount - 1)) * plotW,
-      });
-    }
-  }
+  // Project in-range event pins onto SVG X coordinates when Events overlay is enabled
+  const visibleEventPins: Array<TrendChartEvent & { x: number }> = hasVisibleEventPins
+    ? inRangeEventPositions.map((ev) => ({
+        id: ev.id,
+        eventDate: ev.eventDate,
+        category: ev.category,
+        title: ev.title,
+        x: padL + (ev.pos / Math.max(1, visCount - 1)) * plotW,
+      }))
+    : [];
 
   // Non-overlapping direct end-of-line labels on right margin
   const directLabels: Array<{
@@ -1106,14 +1118,23 @@ export function TrendChart({
             <button
               type="button"
               onClick={() => setShowEvents((v) => !v)}
+              title={
+                inRangeEventPositions.length > 0
+                  ? `Toggle ${inRangeEventPositions.length} real-world milestone markers in the current date window (${events.length} total)`
+                  : `No curated milestones fall inside this zoomed date window (${events.length} total across All time)`
+              }
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 showEvents
                   ? "border-amber-500/50 bg-amber-500/15 text-amber-200"
-                  : "border-zinc-800 bg-[#0c0c0e] text-zinc-300 hover:border-zinc-700 hover:text-white"
+                  : inRangeEventPositions.length === 0
+                    ? "border-zinc-800/80 bg-[#0c0c0e] text-zinc-500 hover:border-zinc-700 hover:text-zinc-300"
+                    : "border-zinc-800 bg-[#0c0c0e] text-zinc-300 hover:border-zinc-700 hover:text-white"
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Events ({events.length})
+              {isZoomed
+                ? `Events (${inRangeEventPositions.length}/${events.length})`
+                : `Events (${events.length})`}
             </button>
           )}
         </div>
@@ -1438,26 +1459,37 @@ export function TrendChart({
               />
 
               {/* Curated Event Hairlines (when Events toggled On) */}
-              {visibleEventPins.map((pin) => (
-                <g key={pin.id}>
-                  <line
-                    x1={pin.x}
-                    x2={pin.x}
-                    y1={padT - 6}
-                    y2={padT + plotH}
-                    stroke="#f59e0b"
-                    strokeOpacity={0.32}
-                    strokeDasharray="3 4"
-                    strokeWidth={1}
-                  />
-                  <polygon
-                    points={`${pin.x},${padT - 13} ${pin.x + 4.5},${padT - 8.5} ${pin.x},${padT - 4} ${pin.x - 4.5},${padT - 8.5}`}
-                    fill="#f59e0b"
+              {visibleEventPins.map((pin) => {
+                const isHighlighted = hoveredEventId === pin.id;
+                return (
+                  <g
+                    key={pin.id}
+                    onMouseEnter={() => setHoveredEventId(pin.id)}
+                    onMouseLeave={() => setHoveredEventId(null)}
                   >
-                    <title>{`${pin.eventDate}: ${pin.title}`}</title>
-                  </polygon>
-                </g>
-              ))}
+                    <line
+                      x1={pin.x}
+                      x2={pin.x}
+                      y1={padT - 6}
+                      y2={padT + plotH}
+                      stroke="#f59e0b"
+                      strokeOpacity={isHighlighted ? 0.9 : 0.42}
+                      strokeDasharray={isHighlighted ? undefined : "3 4"}
+                      strokeWidth={isHighlighted ? 1.75 : 1}
+                    />
+                    <polygon
+                      points={
+                        isHighlighted
+                          ? `${pin.x},${padT - 15} ${pin.x + 5.5},${padT - 8.5} ${pin.x},${padT - 2} ${pin.x - 5.5},${padT - 8.5}`
+                          : `${pin.x},${padT - 13} ${pin.x + 4.5},${padT - 8.5} ${pin.x},${padT - 4} ${pin.x - 4.5},${padT - 8.5}`
+                      }
+                      fill={isHighlighted ? "#fbbf24" : "#f59e0b"}
+                    >
+                      <title>{`${pin.eventDate}: ${pin.title}`}</title>
+                    </polygon>
+                  </g>
+                );
+              })}
 
               {/* Active Drag-Zoom Selection Band */}
               {brushState?.active && (
@@ -1938,6 +1970,63 @@ export function TrendChart({
                 );
               })()}
             </svg>
+          </div>
+        )}
+
+        {/* Active Event Milestones Strip (only shown when Events overlay is toggled ON) */}
+        {showEvents && (
+          <div className="mt-3 rounded-md border border-amber-500/20 bg-amber-500/[0.04] px-3 py-2">
+            {visibleEventPins.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] uppercase tracking-wide text-amber-300/90 mr-1">
+                  <Sparkles className="h-3 w-3" />
+                  Milestones ({visibleEventPins.length}):
+                </span>
+                {visibleEventPins.map((pin) => {
+                  const isHighlighted = hoveredEventId === pin.id;
+                  return (
+                    <span
+                      key={pin.id}
+                      onMouseEnter={() => setHoveredEventId(pin.id)}
+                      onMouseLeave={() => setHoveredEventId(null)}
+                      title={`${pin.eventDate} — ${pin.title}`}
+                      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 transition-colors cursor-default ${
+                        isHighlighted
+                          ? "border-amber-400/70 bg-amber-500/20 text-amber-100"
+                          : "border-amber-500/25 bg-[#121215] text-zinc-200 hover:border-amber-400/50"
+                      }`}
+                    >
+                      <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                        {formatShortDate(pin.eventDate)}
+                      </span>
+                      <span className="truncate max-w-[240px]">
+                        {pin.title}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400/80" />
+                  No curated milestones in this date window ({startRoundDate} →{" "}
+                  {endRoundDate}).
+                </span>
+                {isZoomed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRange({ startIdx: 0, endIdx: totalRounds - 1 });
+                      setPinnedGlobalIdx(null);
+                    }}
+                    className="font-medium text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                  >
+                    Zoom out to All ({events.length} events)
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
