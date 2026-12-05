@@ -108,6 +108,8 @@ function MembersPage() {
       const roundsCount = rows.length;
       const totalMints = rows.reduce((s, r) => s + r.mintCount, 0);
       const totalUniqueBuyers = rows.reduce((s, r) => s + r.uniqueBuyers, 0);
+      const avgBuyersPerRound =
+        roundsCount > 0 ? Math.round(totalUniqueBuyers / roundsCount) : null;
       const avgMintsPerBuyer =
         totalUniqueBuyers > 0
           ? Number((totalMints / totalUniqueBuyers).toFixed(2))
@@ -156,6 +158,7 @@ function MembersPage() {
         roundsCount,
         totalMints,
         totalUniqueBuyers,
+        avgBuyersPerRound,
         avgMintsPerBuyer,
         avgBuyersRank,
         latestBuyersRank: latest?.uniqueBuyersRank ?? null,
@@ -175,7 +178,7 @@ function MembersPage() {
     if (sortBy === "buyers") {
       return list.sort(
         (a, b) =>
-          b.totalUniqueBuyers - a.totalUniqueBuyers ||
+          (b.avgBuyersPerRound ?? -1) - (a.avgBuyersPerRound ?? -1) ||
           a.memberOrder - b.memberOrder,
       );
     }
@@ -367,7 +370,7 @@ function MembersPage() {
                 [
                   ["buyersIndex", "Buyers Index"],
                   ["relIndex", "Mints Index"],
-                  ["buyers", "Buyers"],
+                  ["buyers", "Buyers/Round"],
                   ["mints", "Mints"],
                   ["rolling5", "Rolling-5"],
                   ["order", "Debut"],
@@ -411,7 +414,10 @@ function MembersPage() {
                   </button>
                 </th>
                 <th className="px-3 py-3 text-right">Rounds</th>
-                <th className="px-3 py-3 text-right">
+                <th
+                  className="px-3 py-3 text-right"
+                  title="Average unique buying wallets per qualifying popularity round this member appeared in"
+                >
                   <button
                     type="button"
                     onClick={() => setSortBy("buyers")}
@@ -419,7 +425,7 @@ function MembersPage() {
                       sortBy === "buyers" ? "text-white" : ""
                     }`}
                   >
-                    Unique Buyers
+                    Avg Buyers/Round
                     {sortBy === "buyers" && <ArrowDown className="h-3 w-3" />}
                   </button>
                 </th>
@@ -560,8 +566,17 @@ function MembersPage() {
                     <td className="px-3 py-3 text-right font-mono text-sm text-zinc-300 tabular-nums">
                       {hasStats ? m.roundsCount : "—"}
                     </td>
-                    <td className="px-3 py-3 text-right font-mono text-sm font-semibold text-white tabular-nums">
-                      {hasStats ? m.totalUniqueBuyers.toLocaleString() : "—"}
+                    <td
+                      className="px-3 py-3 text-right font-mono text-sm font-semibold text-white tabular-nums"
+                      title={
+                        hasStats && m.roundsCount > 0
+                          ? `${m.totalUniqueBuyers.toLocaleString()} cumulative round-buyers ÷ ${m.roundsCount} rounds = ${(m.totalUniqueBuyers / m.roundsCount).toFixed(1)} avg unique buyers/round`
+                          : undefined
+                      }
+                    >
+                      {hasStats && m.avgBuyersPerRound !== null
+                        ? m.avgBuyersPerRound.toLocaleString()
+                        : "—"}
                     </td>
                     <td className="px-3 py-3 text-right font-mono text-sm text-zinc-200 tabular-nums">
                       {hasStats ? m.totalMints.toLocaleString() : "—"}

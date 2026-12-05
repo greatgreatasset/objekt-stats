@@ -966,6 +966,8 @@ export const getMembersMatrix = createServerFn({ method: "GET" })
       const latest = rows[rows.length - 1];
       const totalMints = rows.reduce((acc, r) => acc + r.mintCount, 0);
       const totalUniqueBuyers = rows.reduce((acc, r) => acc + r.uniqueBuyers, 0);
+      const avgBuyersPerRound =
+        rows.length > 0 ? Math.round(totalUniqueBuyers / rows.length) : null;
       const avgRankVal =
         rows.length > 0
           ? rows.reduce((acc, r) => acc + r.rank, 0) / rows.length
@@ -1012,6 +1014,7 @@ export const getMembersMatrix = createServerFn({ method: "GET" })
         roundsCount: rows.length,
         totalMints,
         totalUniqueBuyers,
+        avgBuyersPerRound,
         avgMintsPerBuyer,
         latestRank: latest?.rank ?? null,
         latestBuyersRank: latest?.uniqueBuyersRank ?? null,
