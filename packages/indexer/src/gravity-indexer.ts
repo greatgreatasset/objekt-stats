@@ -1948,12 +1948,18 @@ export function aggregateGravityAndEmitSql(
     }
   }
 
-  // Record `abstract_gravity` sync_state head block so live 1-min cron resumes seamlessly!
+  // Record `abstract_gravity` sync_state head block & precomputed all-time distinct voter counts
+  // so `/gravity` reads 1 PK row instead of scanning `gravity_wallet_poll_totals`.
   const lastAbsBlock = Number(store.getKv("abstract_gravity:last_block") ?? "0");
+  summaryLines.push("");
   if (lastAbsBlock > 0) {
-    summaryLines.push("");
     summaryLines.push(
       `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at) VALUES ('abstract_gravity', ${lastAbsBlock}, ${sqlStr(nowIso)}, ${totalPollsEmitted}, ${sqlStr(nowIso)}) ON CONFLICT(chain) DO UPDATE SET last_indexed_block = excluded.last_indexed_block, last_indexed_timestamp = excluded.last_indexed_timestamp, total_tokens_indexed = excluded.total_tokens_indexed, updated_at = excluded.updated_at;`,
+    );
+  }
+  for (const [artistId, voterMap] of allTimeByArtist.entries()) {
+    summaryLines.push(
+      `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at) VALUES (${sqlStr(`gravity_voters_${artistId}`)}, ${lastAbsBlock}, ${sqlStr(nowIso)}, ${voterMap.size}, ${sqlStr(nowIso)}) ON CONFLICT(chain) DO UPDATE SET last_indexed_block = excluded.last_indexed_block, last_indexed_timestamp = excluded.last_indexed_timestamp, total_tokens_indexed = excluded.total_tokens_indexed, updated_at = excluded.updated_at;`,
     );
   }
 

@@ -780,7 +780,7 @@ export async function runLiveGravitySync(
 
   // Advance `abstract_gravity` cursor & prune old finalized live vote buffer rows (>48h old)
   const pruneCutoffIso = new Date(Date.now() - 48 * 3600_000).toISOString();
-  await rawD1.batch([
+  const tailStmts: D1PreparedStatement[] = [
     rawD1
       .prepare(
         `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at)
@@ -801,7 +801,28 @@ export async function runLiveGravitySync(
          )`,
       )
       .bind(pruneCutoffIso),
-  ]);
+  ];
+
+  // Refresh precomputed all-time distinct voter counts only when a live poll actually updated
+  if (pollsRecomputed > 0) {
+    for (const artistId of ["triples", "artms"] as const) {
+      tailStmts.push(
+        rawD1
+          .prepare(
+            `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at)
+             VALUES (?, ?, ?, (SELECT COUNT(DISTINCT wallet) FROM gravity_wallet_poll_totals WHERE artist_id = ?), ?)
+             ON CONFLICT(chain) DO UPDATE SET
+               last_indexed_block = excluded.last_indexed_block,
+               last_indexed_timestamp = excluded.last_indexed_timestamp,
+               total_tokens_indexed = excluded.total_tokens_indexed,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(`gravity_voters_${artistId}`, toBlock, nowIso, artistId, nowIso),
+      );
+    }
+  }
+
+  await rawD1.batch(tailStmts);
 
   return {
     metadataRefreshed,

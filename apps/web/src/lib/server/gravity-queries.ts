@@ -164,7 +164,7 @@ export const getGravityOverview = createServerFn({ method: "GET" })
     let uniqueVotersAllTime = 0;
 
     try {
-      const [gRes, pRes, vRes, mRes, syncRes, distinctRes] = await Promise.all([
+      const [gRes, pRes, vRes, mRes, syncRes] = await Promise.all([
         db
           .select()
           .from(gravities)
@@ -189,20 +189,17 @@ export const getGravityOverview = createServerFn({ method: "GET" })
         db
           .select()
           .from(syncState)
-          .where(eq(syncState.chain, "abstract_gravity"))
-          .limit(1),
-        env.DB.prepare(
-          "SELECT COUNT(DISTINCT wallet) AS cnt FROM gravity_wallet_poll_totals WHERE artist_id = ?",
-        )
-          .bind(artistId)
-          .first<{ cnt: number }>(),
+          .where(inArray(syncState.chain, ["abstract_gravity", `gravity_voters_${artistId}`])),
       ]);
       gravityRows = gRes;
       pollRows = pRes;
       topVoterRows = vRes;
       memberStatRows = mRes;
-      gravitySyncRow = syncRes[0];
-      uniqueVotersAllTime = Number(distinctRes?.cnt ?? 0);
+      gravitySyncRow = syncRes.find((s) => s.chain === "abstract_gravity");
+      const voterCountRow = syncRes.find((s) => s.chain === `gravity_voters_${artistId}`);
+      uniqueVotersAllTime =
+        voterCountRow?.totalTokensIndexed ??
+        pollRows.reduce((mx, p) => Math.max(mx, p.uniqueVoters), 0);
     } catch {
       // Migration 0016 not yet applied
     }
