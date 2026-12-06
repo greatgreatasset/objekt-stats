@@ -102,6 +102,13 @@ export function Layout({ children }: { children: ReactNode }) {
                 label="Spins"
               />
               <NavLink
+                to="/gravity"
+                search={artistQuery}
+                active={location.pathname.startsWith("/gravity")}
+                accent={artistAccent}
+                label="Gravity"
+              />
+              <NavLink
                 to="/wallet"
                 active={location.pathname === "/wallet"}
                 accent={artistAccent}

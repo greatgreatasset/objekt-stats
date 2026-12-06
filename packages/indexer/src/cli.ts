@@ -29,6 +29,13 @@ import {
   type NormalizedTokenMetadata,
 } from "./cosmo-metadata.js";
 import { aggregateLeaderboardCutoffsAndEmitSql } from "./leaderboard-cutoffs.js";
+import {
+  GravityIndexerStore,
+  aggregateGravityAndEmitSql,
+  syncGravityMetadata,
+  syncGravityVotesAbstract,
+  syncGravityVotesPolygon,
+} from "./gravity-indexer.js";
 import { IndexerStore } from "./store.js";
 import {
   aggregateTradesStreaming,
@@ -530,6 +537,52 @@ async function main() {
       });
     } finally {
       roDb.close();
+    }
+    return;
+  }
+
+  if (
+    command === "sync-gravity-meta" ||
+    command === "sync-gravity-abstract" ||
+    command === "sync-gravity-polygon" ||
+    command === "aggregate-gravity" ||
+    command === "sync-gravity-all"
+  ) {
+    const gravityDbPath = resolve(
+      rootDir,
+      args.get("gravity-db") ?? "data/raw/gravity.sqlite",
+    );
+    const gStore = new GravityIndexerStore(gravityDbPath);
+    try {
+      if (command === "sync-gravity-meta" || command === "sync-gravity-all") {
+        await syncGravityMetadata(gStore, {
+          concurrency: Number(args.get("concurrency") ?? "5"),
+          maxIdOverride: args.get("max-id") ? Number(args.get("max-id")) : undefined,
+          forceRefreshActive: args.get("refresh") === "true",
+          fetchNicknames: args.get("nicknames") !== "false",
+        });
+      }
+      if (command === "sync-gravity-abstract" || command === "sync-gravity-all") {
+        await syncGravityVotesAbstract(gStore, {
+          rpcUrl: args.get("abstract-rpc") ?? undefined,
+          forceResync: args.get("force") === "true",
+        });
+      }
+      if (command === "sync-gravity-polygon" || command === "sync-gravity-all") {
+        await syncGravityVotesPolygon(gStore, {
+          rpcUrl: args.get("polygon-rpc") ?? undefined,
+          forceResync: args.get("force") === "true",
+        });
+      }
+      if (command === "aggregate-gravity" || command === "sync-gravity-all") {
+        aggregateGravityAndEmitSql(
+          gStore,
+          resolve(rootDir, "data"),
+          resolve(rootDir, "packages/db/generated"),
+        );
+      }
+    } finally {
+      gStore.close();
     }
     return;
   }

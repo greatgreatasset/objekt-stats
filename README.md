@@ -9,6 +9,7 @@ Live site: **[https://objektstats.com](https://objektstats.com)**
 - **Every Sale Round (`/rounds`, `/rounds/$slug`):** Filterable catalog of COSMO drops grouped into FCO editions (`101–108`, `109–116`, `117–120`), DCO (`3xx`), PCO (`4xx`), MCO (`5xx`), Physical (`A`), and Rewards. Each round includes official-color member leaderboards, exact mints, `% share`, roster-normalized Relative Share Index (`1.00×` = average), daily mint velocity, COSMO card previews, correlated real-world events, and a one-click X/Twitter recap copy button.
 - **User Cost & Transaction Estimator (`/wallet`):** Search any COSMO nickname or EVM wallet to inspect complete Polygon + Abstract history with automatic legacy Polygon wallet linking (`ownerOf()` on migrated tokens), COSMO Talk `Pass+` monthly subscription deduction (1/2/4/8/24-member tiers), COSMO Spin replacement pairing (`$0` cash), reciprocal trade detection, date-aware App Store vs. `shop.cosmo.fans` bulk pack pricing, customizable unit rates, monthly spend charts, member breakdowns, and CSV export.
 - **Most Traded Objekts (`/trades`):** Isolated secondary-market analytics detecting reciprocal user-to-user swaps (`≥2` Objekts within 30 minutes) without contaminating primary sales.
+- **Gravity & COMO Voting Analytics (`/gravity`, `/gravity/$gravityId`):** Complete dual-chain Polygon (2022–Apr 2025) + Abstract (Apr 2025–present) on-chain Gravity vote ledger for tripleS & ARTMS — active countdowns, candidate standings comparing COMO weight vs. 1-wallet-1-vote outcomes, whale concentration (Top-10 share, Gini, decisive top-N whales, final-hour snipes), all-time top voter leaderboards, member Gravity backing vs. Objekt sales correlation, and personal Gravity voting history + live Abstract COMO balance on `/wallet`.
 - **Interactive Rank Bump Chart & Member Trends (`/members`, `/members/$memberId`):** Compare any subset or all 24 members side-by-side by ordinal Rank (`#1–#24`) or Relative Share Index (`×`) with toggleable vertical real-world event overlays, rolling-5 averages, rank volatility (`σ`), and FCO vs. DCO splits.
 - **Automated Anomaly & Event Correlation (`/events`, `/`):** Automatically flags statistically significant surges and drops against each member's trailing 5-round baseline and links them to curated tripleS / ARTMS milestones within a −14d / +7d window.
 - **Automated Continuous Live Sync:** A Cloudflare Workers Cron Trigger (`*/5 * * * *`) incrementally syncs new Abstract mainnet mints directly into Cloudflare D1 and recomputes sale round rankings automatically, backed up by an optional GitHub Actions heavy-sync workflow.
@@ -41,12 +42,14 @@ npm run indexer -- backfill-abstract --blocks 200000 --window 20000 --concurrenc
 npm run indexer -- sync-polygon --from 34500000 --to 35000000 --resolve true
 npm run indexer -- export-rounds-draft
 npm run indexer -- aggregate
+npm run indexer -- sync-gravity-all
 
 # Apply curation & on-chain aggregates to Cloudflare D1
 npm run db:seed-sql
 npx --workspace=@objekt-stats/web wrangler d1 migrations apply objekt-stats-db --remote
 npx --workspace=@objekt-stats/web wrangler d1 execute objekt-stats-db --remote --file=../../packages/db/generated/seed-curation.sql --yes
 npx --workspace=@objekt-stats/web wrangler d1 execute objekt-stats-db --remote --file=../../packages/db/generated/sync-onchain.sql --yes
+npx --workspace=@objekt-stats/web wrangler d1 execute objekt-stats-db --remote --file=../../packages/db/generated/sync-gravity-summary.sql --yes
 ```
 
 ## Optional GitHub Actions Heavy Sync

@@ -19,11 +19,14 @@ import { Route as SpinsRouteImport } from './routes/spins'
 import { Route as TradesRouteImport } from './routes/trades'
 import { Route as WalletRouteImport } from './routes/wallet'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as GravityIndexRouteImport } from './routes/gravity/index'
+import { Route as GravityGravityIdRouteImport } from './routes/gravity/$gravityId'
 import { Route as MembersIndexRouteImport } from './routes/members/index'
 import { Route as MembersMemberIdRouteImport } from './routes/members/$memberId'
 import { Route as RoundsIndexRouteImport } from './routes/rounds/index'
 import { Route as RoundsSlugRouteImport } from './routes/rounds/$slug'
 import { Route as ApiWalletApolloEnrichRouteImport } from './routes/api/wallet/apollo-enrich'
+import { Route as ApiWalletGravityRouteImport } from './routes/api/wallet/gravity'
 import { Route as ApiWalletLookupRouteImport } from './routes/api/wallet/lookup'
 import { Route as ApiWalletPolygonRouteImport } from './routes/api/wallet/polygon'
 import { Route as ApiWalletResolveTokensRouteImport } from './routes/api/wallet/resolve-tokens'
@@ -78,6 +81,16 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GravityIndexRoute = GravityIndexRouteImport.update({
+  id: '/gravity/',
+  path: '/gravity/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GravityGravityIdRoute = GravityGravityIdRouteImport.update({
+  id: '/gravity/$gravityId',
+  path: '/gravity/$gravityId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MembersIndexRoute = MembersIndexRouteImport.update({
   id: '/members/',
   path: '/members/',
@@ -101,6 +114,11 @@ const RoundsSlugRoute = RoundsSlugRouteImport.update({
 const ApiWalletApolloEnrichRoute = ApiWalletApolloEnrichRouteImport.update({
   id: '/api/wallet/apollo-enrich',
   path: '/api/wallet/apollo-enrich',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiWalletGravityRoute = ApiWalletGravityRouteImport.update({
+  id: '/api/wallet/gravity',
+  path: '/api/wallet/gravity',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiWalletLookupRoute = ApiWalletLookupRouteImport.update({
@@ -130,11 +148,14 @@ export interface FileRoutesByFullPath {
   '/trades': typeof TradesRoute
   '/wallet': typeof WalletRoute
   '/api/health': typeof ApiHealthRoute
+  '/gravity/$gravityId': typeof GravityGravityIdRoute
   '/members/$memberId': typeof MembersMemberIdRoute
   '/rounds/$slug': typeof RoundsSlugRoute
+  '/gravity/': typeof GravityIndexRoute
   '/members/': typeof MembersIndexRoute
   '/rounds/': typeof RoundsIndexRoute
   '/api/wallet/apollo-enrich': typeof ApiWalletApolloEnrichRoute
+  '/api/wallet/gravity': typeof ApiWalletGravityRoute
   '/api/wallet/lookup': typeof ApiWalletLookupRoute
   '/api/wallet/polygon': typeof ApiWalletPolygonRoute
   '/api/wallet/resolve-tokens': typeof ApiWalletResolveTokensRoute
@@ -150,11 +171,14 @@ export interface FileRoutesByTo {
   '/trades': typeof TradesRoute
   '/wallet': typeof WalletRoute
   '/api/health': typeof ApiHealthRoute
+  '/gravity/$gravityId': typeof GravityGravityIdRoute
   '/members/$memberId': typeof MembersMemberIdRoute
   '/rounds/$slug': typeof RoundsSlugRoute
+  '/gravity': typeof GravityIndexRoute
   '/members': typeof MembersIndexRoute
   '/rounds': typeof RoundsIndexRoute
   '/api/wallet/apollo-enrich': typeof ApiWalletApolloEnrichRoute
+  '/api/wallet/gravity': typeof ApiWalletGravityRoute
   '/api/wallet/lookup': typeof ApiWalletLookupRoute
   '/api/wallet/polygon': typeof ApiWalletPolygonRoute
   '/api/wallet/resolve-tokens': typeof ApiWalletResolveTokensRoute
@@ -171,11 +195,14 @@ export interface FileRoutesById {
   '/trades': typeof TradesRoute
   '/wallet': typeof WalletRoute
   '/api/health': typeof ApiHealthRoute
+  '/gravity/$gravityId': typeof GravityGravityIdRoute
   '/members/$memberId': typeof MembersMemberIdRoute
   '/rounds/$slug': typeof RoundsSlugRoute
+  '/gravity/': typeof GravityIndexRoute
   '/members/': typeof MembersIndexRoute
   '/rounds/': typeof RoundsIndexRoute
   '/api/wallet/apollo-enrich': typeof ApiWalletApolloEnrichRoute
+  '/api/wallet/gravity': typeof ApiWalletGravityRoute
   '/api/wallet/lookup': typeof ApiWalletLookupRoute
   '/api/wallet/polygon': typeof ApiWalletPolygonRoute
   '/api/wallet/resolve-tokens': typeof ApiWalletResolveTokensRoute
@@ -193,11 +220,14 @@ export interface FileRouteTypes {
     | '/trades'
     | '/wallet'
     | '/api/health'
+    | '/gravity/$gravityId'
     | '/members/$memberId'
     | '/rounds/$slug'
+    | '/gravity/'
     | '/members/'
     | '/rounds/'
     | '/api/wallet/apollo-enrich'
+    | '/api/wallet/gravity'
     | '/api/wallet/lookup'
     | '/api/wallet/polygon'
     | '/api/wallet/resolve-tokens'
@@ -213,11 +243,14 @@ export interface FileRouteTypes {
     | '/trades'
     | '/wallet'
     | '/api/health'
+    | '/gravity/$gravityId'
     | '/members/$memberId'
     | '/rounds/$slug'
+    | '/gravity'
     | '/members'
     | '/rounds'
     | '/api/wallet/apollo-enrich'
+    | '/api/wallet/gravity'
     | '/api/wallet/lookup'
     | '/api/wallet/polygon'
     | '/api/wallet/resolve-tokens'
@@ -233,11 +266,14 @@ export interface FileRouteTypes {
     | '/trades'
     | '/wallet'
     | '/api/health'
+    | '/gravity/$gravityId'
     | '/members/$memberId'
     | '/rounds/$slug'
+    | '/gravity/'
     | '/members/'
     | '/rounds/'
     | '/api/wallet/apollo-enrich'
+    | '/api/wallet/gravity'
     | '/api/wallet/lookup'
     | '/api/wallet/polygon'
     | '/api/wallet/resolve-tokens'
@@ -254,11 +290,14 @@ export interface RootRouteChildren {
   TradesRoute: typeof TradesRoute
   WalletRoute: typeof WalletRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  GravityGravityIdRoute: typeof GravityGravityIdRoute
   MembersMemberIdRoute: typeof MembersMemberIdRoute
   RoundsSlugRoute: typeof RoundsSlugRoute
+  GravityIndexRoute: typeof GravityIndexRoute
   MembersIndexRoute: typeof MembersIndexRoute
   RoundsIndexRoute: typeof RoundsIndexRoute
   ApiWalletApolloEnrichRoute: typeof ApiWalletApolloEnrichRoute
+  ApiWalletGravityRoute: typeof ApiWalletGravityRoute
   ApiWalletLookupRoute: typeof ApiWalletLookupRoute
   ApiWalletPolygonRoute: typeof ApiWalletPolygonRoute
   ApiWalletResolveTokensRoute: typeof ApiWalletResolveTokensRoute
@@ -336,6 +375,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/gravity/': {
+      id: '/gravity/'
+      path: '/gravity'
+      fullPath: '/gravity/'
+      preLoaderRoute: typeof GravityIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gravity/$gravityId': {
+      id: '/gravity/$gravityId'
+      path: '/gravity/$gravityId'
+      fullPath: '/gravity/$gravityId'
+      preLoaderRoute: typeof GravityGravityIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/members/': {
       id: '/members/'
       path: '/members'
@@ -369,6 +422,13 @@ declare module '@tanstack/react-router' {
       path: '/api/wallet/apollo-enrich'
       fullPath: '/api/wallet/apollo-enrich'
       preLoaderRoute: typeof ApiWalletApolloEnrichRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/wallet/gravity': {
+      id: '/api/wallet/gravity'
+      path: '/api/wallet/gravity'
+      fullPath: '/api/wallet/gravity'
+      preLoaderRoute: typeof ApiWalletGravityRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/wallet/lookup': {
@@ -406,11 +466,14 @@ const rootRouteChildren: RootRouteChildren = {
   TradesRoute: TradesRoute,
   WalletRoute: WalletRoute,
   ApiHealthRoute: ApiHealthRoute,
+  GravityGravityIdRoute: GravityGravityIdRoute,
   MembersMemberIdRoute: MembersMemberIdRoute,
   RoundsSlugRoute: RoundsSlugRoute,
+  GravityIndexRoute: GravityIndexRoute,
   MembersIndexRoute: MembersIndexRoute,
   RoundsIndexRoute: RoundsIndexRoute,
   ApiWalletApolloEnrichRoute: ApiWalletApolloEnrichRoute,
+  ApiWalletGravityRoute: ApiWalletGravityRoute,
   ApiWalletLookupRoute: ApiWalletLookupRoute,
   ApiWalletPolygonRoute: ApiWalletPolygonRoute,
   ApiWalletResolveTokensRoute: ApiWalletResolveTokensRoute,

@@ -53,6 +53,7 @@ import type {
   CosmoIdentity,
   WalletMemberInfo,
 } from "../lib/server/wallet-service";
+import { WalletGravityPanel } from "../components/WalletGravityPanel";
 
 export const Route = createFileRoute("/wallet")({
   validateSearch: (search: Record<string, unknown>): { q?: string } => ({
@@ -2082,6 +2083,13 @@ function WalletCostPage() {
               </div>
             </div>
           </section>
+
+          {/* Gravity Voting History & Live COMO Balance */}
+          <WalletGravityPanel
+            abstractAddress={abstractAddress}
+            polygonAddress={polygonAddress}
+            nickname={identity.nickname}
+          />
 
           {/* Complete Transaction & Activity Ledger */}
           <section className="space-y-4">

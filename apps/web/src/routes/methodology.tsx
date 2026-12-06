@@ -424,6 +424,52 @@ function MethodologyPage() {
           </li>
         </ul>
       </section>
+
+      <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6">
+        <h2 className="text-lg font-semibold text-white">
+          10. Gravity &amp; COMO Voting Analytics
+        </h2>
+        <p className="text-sm leading-relaxed text-zinc-300">
+          The <code className="text-zinc-200">/gravity</code> tracker indexes
+          every on-chain Gravity vote and post-poll reveal transaction directly
+          across both Polygon (2022&ndash;Apr 2025) and Abstract (Apr
+          2025&ndash;present):
+        </p>
+        <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            <strong>Commit-Reveal On-Chain Indexing:</strong> During voting,
+            MODHAUS contracts emit <code className="text-zinc-200">Voted</code>{" "}
+            events with each voter&apos;s wallet, COMO spent (18-decimal ERC-20
+            on Polygon Governors; 0-decimal ERC-1155 on Abstract{" "}
+            <code className="text-zinc-200">0xf1a7...9b39</code>), and a hashed
+            choice commitment. After voting closes, batched{" "}
+            <code className="text-zinc-200">reveal()</code> transactions expose
+            every individual vote&apos;s{" "}
+            <code className="text-zinc-200">votedCandidateId</code> by exact
+            on-chain position, cross-verified against{" "}
+            <code className="text-zinc-200">votesPerCandidates()</code>.
+          </li>
+          <li>
+            <strong>Whale Concentration &amp; 1-Wallet-1-Vote Flips:</strong>{" "}
+            For every poll we compute Top-1/Top-10/Top-25 wallet share, exact
+            Lorenz-curve Gini inequality, 1-COMO casual voter share, final-window
+            snipe volume, whether the unique-voter winner disagreed with the
+            COMO-weighted winner (<em>Whale Flip</em>), and the minimum number
+            of top winning-side wallets whose removal would have flipped #1 to
+            #2 (<em>Decisive Whales</em>).
+          </li>
+          <li>
+            <strong>Member Backing vs. Objekt Sales &amp; Wallet History:</strong>{" "}
+            Solo member-selection Gravities normalize each member&apos;s COMO
+            share against the poll mean (<code className="text-zinc-200">1.00&times;</code>
+            ) so 8-member 2022 polls and 24-member 2026 polls compare fairly
+            against Objekt Sales Relative Share Index. Personal voting histories
+            on <code className="text-zinc-200">/wallet</code> unify both the
+            Abstract wallet and auto-linked legacy Polygon wallet alongside live
+            Abstract ERC-1155 unspent COMO balances.
+          </li>
+        </ul>
+      </section>
     </div>
   );
 }

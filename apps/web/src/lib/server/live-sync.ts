@@ -1,5 +1,6 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import { refreshDropScheduleIfStale } from "./drop-schedule-service";
+import { runLiveGravitySync } from "./live-gravity-sync";
 import {
   COSMO_SPIN_ADDRESS,
   enrichMissingApolloDropsLive,
@@ -846,6 +847,8 @@ export interface LiveSyncResult {
   spinsProcessed?: number;
   spinsPaired?: number;
   leaderboardSeasonsUpdated?: number;
+  gravityVotesAdded?: number;
+  gravityPollsRecomputed?: number;
   skippedReason?: string;
 }
 
@@ -1721,6 +1724,12 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   let toBlock = Math.min(headBlock, fromBlock + 2_000);
 
   if (fromBlock > headBlock) {
+    const gravitySync = await runLiveGravitySync(
+      db,
+      env.DB,
+      rpcUrl,
+      headBlock,
+    ).catch(() => ({ votesAdded: 0, pollsRecomputed: 0 }));
     return {
       fromBlock,
       toBlock: headBlock,
@@ -1730,6 +1739,8 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
       roundsUpdated: 0,
       p2pTransfersBuffered: 0,
       tradesDetected: 0,
+      gravityVotesAdded: gravitySync.votesAdded,
+      gravityPollsRecomputed: gravitySync.pollsRecomputed,
       skippedReason: "already_at_head",
     };
   }
@@ -2365,6 +2376,18 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   // Keep cached COSMO drop schedule warm in D1 (refreshes at most once every 30 min)
   await refreshDropScheduleIfStale(db, env.DB).catch(() => 0);
 
+  // Sync live Abstract Gravity votes, reveals, and metadata (only when caught up on Objekt mints)
+  const gravitySync = allConsumed
+    ? await runLiveGravitySync(db, env.DB, rpcUrl, headBlock).catch(() => ({
+        metadataRefreshed: 0,
+        votesAdded: 0,
+        revealsDecoded: 0,
+        pollsRecomputed: 0,
+        fromBlock: 0,
+        toBlock: 0,
+      }))
+    : { votesAdded: 0, pollsRecomputed: 0 };
+
   void sql;
 
   return {
@@ -2379,5 +2402,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
     spinsProcessed: spinRes.spinsProcessed,
     spinsPaired: spinRes.spinsPaired,
     leaderboardSeasonsUpdated,
+    gravityVotesAdded: gravitySync.votesAdded,
+    gravityPollsRecomputed: gravitySync.pollsRecomputed,
   };
 }

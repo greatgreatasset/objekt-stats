@@ -806,6 +806,330 @@ export const memberAllTimeStats = sqliteTable(
   (t) => [index("idx_mats_artist").on(t.artistId)],
 );
 
+/**
+ * COSMO Gravity voting sessions across Polygon (2022–Apr 2025) & Abstract (Apr 2025–present).
+ * Metadata (titles, banners, poll schedules, candidate labels) is synced from Apollo/COSMO,
+ * while all vote tallies, whale concentration, timelines, and wallet histories are computed
+ * directly from on-chain Governor/Gravity `Voted` logs and `reveal()` transactions.
+ */
+export const gravities = sqliteTable(
+  "gravities",
+  {
+    cosmoId: integer("cosmo_id").primaryKey(),
+    artistId: text("artist_id")
+      .notNull()
+      .references(() => artists.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    bannerImageUrl: text("banner_image_url"),
+    gravityType: text("gravity_type").notNull().default("event-gravity"), // "event-gravity" | "grand-gravity"
+    pollType: text("poll_type").notNull().default("single-poll"), // "single-poll" | "combination-poll" | "unit-poll"
+    chain: text("chain").notNull(), // "polygon" | "abstract"
+    startAt: text("start_at").notNull(),
+    endAt: text("end_at").notNull(),
+    pollCount: integer("poll_count").notNull().default(0),
+    totalComo: integer("total_como").notNull().default(0),
+    totalVotes: integer("total_votes").notNull().default(0),
+    uniqueVoters: integer("unique_voters").notNull().default(0),
+    top10SharePct: real("top10_share_pct").notNull().default(0),
+    flippedPollsCount: integer("flipped_polls_count").notNull().default(0),
+    winnerSummary: text("winner_summary"),
+    metadataSource: text("metadata_source").notNull().default("apollo"),
+    fetchedAt: text("fetched_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_gravities_artist_start").on(t.artistId, t.startAt),
+    index("idx_gravities_artist_end").on(t.artistId, t.endAt),
+  ],
+);
+
+export const gravityPolls = sqliteTable(
+  "gravity_polls",
+  {
+    cosmoPollId: integer("cosmo_poll_id").primaryKey(),
+    gravityId: integer("gravity_id")
+      .notNull()
+      .references(() => gravities.cosmoId, { onDelete: "cascade" }),
+    artistId: text("artist_id")
+      .notNull()
+      .references(() => artists.id, { onDelete: "cascade" }),
+    chain: text("chain").notNull(), // "polygon" | "abstract"
+    comoTokenId: integer("como_token_id").notNull().default(1), // 1 = tripleS, 2 = ARTMS
+    onChainPollId: integer("on_chain_poll_id").notNull(),
+    indexInGravity: integer("index_in_gravity").notNull().default(1),
+    title: text("title").notNull(),
+    pollType: text("poll_type").notNull().default("single-poll"),
+    imageUrl: text("image_url"),
+    startAt: text("start_at").notNull(),
+    endAt: text("end_at").notNull(),
+    revealAt: text("reveal_at"),
+    finalized: integer("finalized", { mode: "boolean" }).notNull().default(false),
+    officialTotalComo: integer("official_total_como"),
+    totalComo: integer("total_como").notNull().default(0),
+    revealedComo: integer("revealed_como").notNull().default(0),
+    totalVotes: integer("total_votes").notNull().default(0),
+    revealedVotes: integer("revealed_votes").notNull().default(0),
+    uniqueVoters: integer("unique_voters").notNull().default(0),
+    avgComoPerVoter: real("avg_como_per_voter").notNull().default(0),
+    medianComoPerVoter: real("median_como_per_voter").notNull().default(0),
+    maxSingleVoteComo: integer("max_single_vote_como").notNull().default(0),
+    maxWalletComo: integer("max_wallet_como").notNull().default(0),
+    top1VoterSharePct: real("top1_voter_share_pct").notNull().default(0),
+    top10VoterSharePct: real("top10_voter_share_pct").notNull().default(0),
+    top25VoterSharePct: real("top25_voter_share_pct").notNull().default(0),
+    oneComoVoterCount: integer("one_como_voter_count").notNull().default(0),
+    oneComoVoterPct: real("one_como_voter_pct").notNull().default(0),
+    whaleWalletCount: integer("whale_wallet_count").notNull().default(0),
+    whaleComoSharePct: real("whale_como_share_pct").notNull().default(0),
+    giniCoefficient: real("gini_coefficient").notNull().default(0),
+    lastHourComo: integer("last_hour_como").notNull().default(0),
+    lastHourComoPct: real("last_hour_como_pct").notNull().default(0),
+    lastHourWindowMinutes: integer("last_hour_window_minutes").notNull().default(60),
+    comoWinnerCandidateId: integer("como_winner_candidate_id"),
+    voterWinnerCandidateId: integer("voter_winner_candidate_id"),
+    flippedByWhales: integer("flipped_by_whales", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    winningMarginComo: integer("winning_margin_como").notNull().default(0),
+    winningMarginPct: real("winning_margin_pct").notNull().default(0),
+    decisiveTopVoters: integer("decisive_top_voters"),
+    firstVoteBlock: integer("first_vote_block"),
+    lastVoteBlock: integer("last_vote_block"),
+    finalizedBlock: integer("finalized_block"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_gp_gravity_idx").on(t.gravityId, t.indexInGravity),
+    index("idx_gp_artist_start").on(t.artistId, t.startAt),
+    index("idx_gp_chain_poll").on(t.chain, t.comoTokenId, t.onChainPollId),
+  ],
+);
+
+export const gravityPollCandidates = sqliteTable(
+  "gravity_poll_candidates",
+  {
+    cosmoPollId: integer("cosmo_poll_id")
+      .notNull()
+      .references(() => gravityPolls.cosmoPollId, { onDelete: "cascade" }),
+    candidateId: integer("candidate_id").notNull(),
+    cosmoChoiceId: text("cosmo_choice_id"),
+    title: text("title").notNull(),
+    description: text("description"),
+    imageUrl: text("image_url"),
+    memberId: text("member_id").references(() => members.id, {
+      onDelete: "set null",
+    }),
+    memberIdsJson: text("member_ids_json"),
+    comoAmount: integer("como_amount").notNull().default(0),
+    voteCount: integer("vote_count").notNull().default(0),
+    uniqueVoters: integer("unique_voters").notNull().default(0),
+    comoSharePct: real("como_share_pct").notNull().default(0),
+    voterSharePct: real("voter_share_pct").notNull().default(0),
+    comoRank: integer("como_rank").notNull().default(0),
+    voterRank: integer("voter_rank").notNull().default(0),
+    avgComoPerVoter: real("avg_como_per_voter").notNull().default(0),
+    officialComoUsed: integer("official_como_used"),
+    officialRank: integer("official_rank"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cosmoPollId, t.candidateId] }),
+    index("idx_gpc_poll_rank").on(t.cosmoPollId, t.comoRank),
+    index("idx_gpc_member").on(t.memberId),
+  ],
+);
+
+export const gravityPollTimeline = sqliteTable(
+  "gravity_poll_timeline",
+  {
+    cosmoPollId: integer("cosmo_poll_id")
+      .notNull()
+      .references(() => gravityPolls.cosmoPollId, { onDelete: "cascade" }),
+    bucketStartAt: text("bucket_start_at").notNull(),
+    bucketMinutes: integer("bucket_minutes").notNull().default(30),
+    voteCount: integer("vote_count").notNull().default(0),
+    comoAmount: integer("como_amount").notNull().default(0),
+    uniqueVoters: integer("unique_voters").notNull().default(0),
+    candidateComoJson: text("candidate_como_json"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cosmoPollId, t.bucketStartAt] }),
+    index("idx_gpt_poll_time").on(t.cosmoPollId, t.bucketStartAt),
+  ],
+);
+
+export const gravityPollTopVoters = sqliteTable(
+  "gravity_poll_top_voters",
+  {
+    cosmoPollId: integer("cosmo_poll_id")
+      .notNull()
+      .references(() => gravityPolls.cosmoPollId, { onDelete: "cascade" }),
+    rank: integer("rank").notNull(),
+    wallet: text("wallet").notNull(),
+    nickname: text("nickname"),
+    totalComo: integer("total_como").notNull().default(0),
+    voteCount: integer("vote_count").notNull().default(0),
+    sharePct: real("share_pct").notNull().default(0),
+    primaryCandidateId: integer("primary_candidate_id"),
+    candidatesJson: text("candidates_json"),
+    firstVoteAt: text("first_vote_at").notNull(),
+    lastVoteAt: text("last_vote_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cosmoPollId, t.rank] }),
+    index("idx_gptv_wallet").on(t.wallet),
+  ],
+);
+
+export const gravityPollTopVotes = sqliteTable(
+  "gravity_poll_top_votes",
+  {
+    cosmoPollId: integer("cosmo_poll_id")
+      .notNull()
+      .references(() => gravityPolls.cosmoPollId, { onDelete: "cascade" }),
+    rank: integer("rank").notNull(),
+    txHash: text("tx_hash").notNull(),
+    logIndex: integer("log_index").notNull(),
+    wallet: text("wallet").notNull(),
+    nickname: text("nickname"),
+    comoAmount: integer("como_amount").notNull().default(0),
+    candidateId: integer("candidate_id"),
+    votedAt: text("voted_at").notNull(),
+    blockNumber: integer("block_number").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cosmoPollId, t.rank] }),
+    index("idx_gptvo_wallet").on(t.wallet),
+  ],
+);
+
+export const gravityAllTimeVoters = sqliteTable(
+  "gravity_all_time_voters",
+  {
+    artistId: text("artist_id")
+      .notNull()
+      .references(() => artists.id, { onDelete: "cascade" }),
+    wallet: text("wallet").notNull(),
+    nickname: text("nickname"),
+    rank: integer("rank").notNull(),
+    totalComo: integer("total_como").notNull().default(0),
+    totalVotes: integer("total_votes").notNull().default(0),
+    pollsParticipated: integer("polls_participated").notNull().default(0),
+    gravitiesParticipated: integer("gravities_participated").notNull().default(0),
+    winningPollCount: integer("winning_poll_count").notNull().default(0),
+    revealedPollCount: integer("revealed_poll_count").notNull().default(0),
+    maxSinglePollComo: integer("max_single_poll_como").notNull().default(0),
+    maxSinglePollId: integer("max_single_poll_id"),
+    chains: text("chains").notNull().default("abstract"), // "polygon" | "abstract" | "both"
+    firstVoteAt: text("first_vote_at").notNull(),
+    lastVoteAt: text("last_vote_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artistId, t.wallet] }),
+    index("idx_gatv_artist_rank").on(t.artistId, t.rank),
+  ],
+);
+
+/**
+ * Per-wallet × per-poll voting totals across full Polygon + Abstract history.
+ * Powers instant `/wallet` Gravity voting history lookups for any user wallet.
+ */
+export const gravityWalletPollTotals = sqliteTable(
+  "gravity_wallet_poll_totals",
+  {
+    wallet: text("wallet").notNull(),
+    cosmoPollId: integer("cosmo_poll_id").notNull(),
+    gravityId: integer("gravity_id").notNull(),
+    artistId: text("artist_id").notNull(),
+    chain: text("chain").notNull(),
+    totalComo: integer("total_como").notNull().default(0),
+    voteCount: integer("vote_count").notNull().default(0),
+    primaryCandidateId: integer("primary_candidate_id"),
+    candidatesJson: text("candidates_json"),
+    votedForWinner: integer("voted_for_winner"), // 1 = picked winner, 0 = lost, NULL = unrevealed
+    firstVoteAt: text("first_vote_at").notNull(),
+    lastVoteAt: text("last_vote_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.wallet, t.cosmoPollId] }),
+    index("idx_gwpt_wallet_time").on(t.wallet, t.firstVoteAt),
+    index("idx_gwpt_poll").on(t.cosmoPollId),
+  ],
+);
+
+/**
+ * Aggregated member Gravity backing across member-selection and unit/combination polls,
+ * cross-compared with Objekt sales rankings on `/gravity`.
+ */
+export const gravityMemberStats = sqliteTable(
+  "gravity_member_stats",
+  {
+    memberId: text("member_id")
+      .primaryKey()
+      .references(() => members.id, { onDelete: "cascade" }),
+    artistId: text("artist_id")
+      .notNull()
+      .references(() => artists.id, { onDelete: "cascade" }),
+    soloPollsAppeared: integer("solo_polls_appeared").notNull().default(0),
+    soloPollsWon: integer("solo_polls_won").notNull().default(0),
+    soloTotalComo: integer("solo_total_como").notNull().default(0),
+    soloAvgSharePct: real("solo_avg_share_pct").notNull().default(0),
+    soloAvgRelativeIndex: real("solo_avg_relative_index").notNull().default(0),
+    soloUniqueVoters: integer("solo_unique_voters").notNull().default(0),
+    allPollsAppeared: integer("all_polls_appeared").notNull().default(0),
+    allTotalComo: integer("all_total_como").notNull().default(0),
+    comoRank: integer("como_rank").notNull().default(1),
+    relativeRank: integer("relative_rank").notNull().default(1),
+    topPollId: integer("top_poll_id"),
+    topPollTitle: text("top_poll_title"),
+    topPollComo: integer("top_poll_como").notNull().default(0),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("idx_gms_artist_rank").on(t.artistId, t.comoRank)],
+);
+
+/**
+ * Ephemeral live-sync buffer storing individual votes ONLY for active / unfinalized
+ * Abstract polls so the 1-minute Worker cron can match `reveal(...)` positions in real time.
+ */
+export const gravityLiveVotes = sqliteTable(
+  "gravity_live_votes",
+  {
+    txHash: text("tx_hash").notNull(),
+    logIndex: integer("log_index").notNull(),
+    chain: text("chain").notNull().default("abstract"),
+    comoTokenId: integer("como_token_id").notNull(),
+    onChainPollId: integer("on_chain_poll_id").notNull(),
+    cosmoPollId: integer("cosmo_poll_id").notNull(),
+    blockNumber: integer("block_number").notNull(),
+    votedAt: text("voted_at").notNull(),
+    voter: text("voter").notNull(),
+    comoAmount: integer("como_amount").notNull(),
+    candidateId: integer("candidate_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.txHash, t.logIndex] }),
+    index("idx_glv_poll_order").on(
+      t.comoTokenId,
+      t.onChainPollId,
+      t.blockNumber,
+      t.logIndex,
+    ),
+    index("idx_glv_cosmo_poll").on(t.cosmoPollId),
+  ],
+);
+
+/**
+ * Cached EVM wallet -> COSMO nickname lookup table populated from Apollo top-voter
+ * metadata and `/wallet` searches.
+ */
+export const gravityWalletNicknames = sqliteTable("gravity_wallet_nicknames", {
+  wallet: text("wallet").primaryKey(),
+  nickname: text("nickname").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export type ArtistRow = typeof artists.$inferSelect;
 export type MemberRow = typeof members.$inferSelect;
 export type CollectionRow = typeof collections.$inferSelect;
@@ -830,3 +1154,14 @@ export type ProcessedLiveSpinRow = typeof processedLiveSpins.$inferSelect;
 export type LiveRoundBuyerRow = typeof liveRoundBuyers.$inferSelect;
 export type ArtistAllTimeStatRow = typeof artistAllTimeStats.$inferSelect;
 export type MemberAllTimeStatRow = typeof memberAllTimeStats.$inferSelect;
+export type GravityRow = typeof gravities.$inferSelect;
+export type GravityPollRow = typeof gravityPolls.$inferSelect;
+export type GravityPollCandidateRow = typeof gravityPollCandidates.$inferSelect;
+export type GravityPollTimelineRow = typeof gravityPollTimeline.$inferSelect;
+export type GravityPollTopVoterRow = typeof gravityPollTopVoters.$inferSelect;
+export type GravityPollTopVoteRow = typeof gravityPollTopVotes.$inferSelect;
+export type GravityAllTimeVoterRow = typeof gravityAllTimeVoters.$inferSelect;
+export type GravityWalletPollTotalRow = typeof gravityWalletPollTotals.$inferSelect;
+export type GravityMemberStatRow = typeof gravityMemberStats.$inferSelect;
+export type GravityLiveVoteRow = typeof gravityLiveVotes.$inferSelect;
+export type GravityWalletNicknameRow = typeof gravityWalletNicknames.$inferSelect;

@@ -182,14 +182,25 @@ async function jsonRpc<T>(
       }
       const json = (await res.json()) as {
         result?: T;
-        error?: { code: number; message: string };
+        error?: { code: number; message: string; data?: unknown };
       };
       if (json.error) {
-        throw new Error(`RPC ${method} error ${json.error.code}: ${json.error.message}`);
+        const extra =
+          typeof json.error.data === "string" ? ` ${json.error.data}` : "";
+        const errMsg = `RPC ${method} error ${json.error.code}: ${json.error.message}${extra}`;
+        // Do not waste retry attempts on deterministic range-limit errors (-32602)
+        if (json.error.code === -32602) {
+          throw new Error(errMsg);
+        }
+        throw new Error(errMsg);
       }
       return json.result as T;
     } catch (err) {
       lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("error -32602") || msg.includes("more than")) {
+        throw err;
+      }
       if (attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 400 * attempt));
       }
@@ -268,33 +279,60 @@ export async function fetchAbstractWalletLogs(
 
   async function queryRange(
     topics: Array<string | null>,
-    fromB: number,
-    toB: number,
-    depth = 0,
+    startBlock: number,
+    endBlock: number,
   ): Promise<RawRpcLog[]> {
-    try {
-      return await jsonRpc<RawRpcLog[]>(
-        abstractRpcUrl,
-        "eth_getLogs",
-        [
-          {
-            address: ABSTRACT_OBJEKT,
-            topics,
-            fromBlock: "0x" + fromB.toString(16),
-            toBlock: "0x" + toB.toString(16),
-          },
-        ],
-        15_000,
-      );
-    } catch (err) {
-      if (depth >= 3 || toB - fromB < 50_000) throw err;
-      const mid = Math.floor((fromB + toB) / 2);
-      const [left, right] = await Promise.all([
-        queryRange(topics, fromB, mid, depth + 1),
-        queryRange(topics, mid + 1, toB, depth + 1),
-      ]);
-      return [...left, ...right];
+    const out: RawRpcLog[] = [];
+    let cursor = startBlock;
+    let targetEnd = endBlock;
+    let calls = 0;
+    // Cap RPC subrequests politely so mega-whale wallets stay well inside Worker limits
+    const MAX_CALLS = 36;
+
+    while (cursor <= endBlock && calls < MAX_CALLS && out.length < 150_000) {
+      calls++;
+      try {
+        const batch = await jsonRpc<RawRpcLog[]>(
+          abstractRpcUrl,
+          "eth_getLogs",
+          [
+            {
+              address: ABSTRACT_OBJEKT,
+              topics,
+              fromBlock: "0x" + cursor.toString(16),
+              toBlock: "0x" + targetEnd.toString(16),
+            },
+          ],
+          15_000,
+          1,
+        );
+        for (const item of batch) out.push(item);
+        cursor = targetEnd + 1;
+        targetEnd = endBlock;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const rangeMatch = /\[\s*0x([0-9a-f]+)\s*,\s*0x([0-9a-f]+)\s*\]/i.exec(
+          msg,
+        );
+        if (rangeMatch) {
+          const suggestedEnd = Number(BigInt("0x" + rangeMatch[2]!));
+          if (
+            Number.isSafeInteger(suggestedEnd) &&
+            suggestedEnd >= cursor &&
+            suggestedEnd < targetEnd
+          ) {
+            targetEnd = suggestedEnd;
+            continue;
+          }
+        }
+        if (targetEnd > cursor && (msg.includes("more than") || msg.includes("-32602"))) {
+          targetEnd = cursor + Math.floor((targetEnd - cursor) / 2);
+          continue;
+        }
+        throw err;
+      }
     }
+    return out;
   }
 
   const [inRaw, outRaw] = await Promise.all([
