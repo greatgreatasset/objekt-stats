@@ -43,7 +43,7 @@ export const Route = createFileRoute("/api/wallet/lookup")({
           const db = createWalletDb(env.DB);
           const abstractRpc = env.ABSTRACT_RPC_URL || "https://api.mainnet.abs.xyz";
 
-          const [{ base, abstract }, refData, apolloDrops] = await Promise.all([
+          const [{ base, abstract, needsBaseRefresh }, refData, apolloDrops] = await Promise.all([
             loadWalletHistory(identity, abstractRpc, env.SNAPSHOTS),
             loadWalletReferenceData(db),
             loadAllApolloDrops(db),
@@ -64,7 +64,7 @@ export const Route = createFileRoute("/api/wallet/lookup")({
             if (!polygonAddress) warnings.push("The original Polygon wallet could not be verified. Earlier purchases are missing.");
           } else if (
             identity.inputType === "address" &&
-            !base && !abstract
+            !base && !abstract && !needsBaseRefresh
           ) {
             // User may have pasted their old Polygon Ramper address directly
             polygonAddress = identity.address;
@@ -105,6 +105,7 @@ export const Route = createFileRoute("/api/wallet/lookup")({
 
           return Response.json({
             identity,
+            needsBaseRefresh: !!needsBaseRefresh,
             warnings,
             base,
             abstract: {

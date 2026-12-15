@@ -1,43 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
-import { BASE_COMO, BASE_RPC } from "../../../lib/server/base-wallet";
-import {
-  GRAVITY_CONTRACTS,
-  encodeErc1155BalanceOfCall,
-} from "@objekt-stats/stats";
-
-async function fetchComoBalance(
-  rpcUrl: string,
-  contract: string,
-  walletAddress: string,
-  tokenId: number,
-): Promise<number | null> {
-  try {
-    const res = await fetch(rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "eth_call",
-        params: [
-          {
-            to: contract,
-            data: encodeErc1155BalanceOfCall(walletAddress, tokenId),
-          },
-          "latest",
-        ],
-      }),
-      signal: AbortSignal.timeout(6_000),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { result?: string };
-    if (!json.result || json.result === "0x") return null;
-    return Number(BigInt(json.result));
-  } catch {
-    return null;
-  }
-}
+import { BASE_COMO } from "../../../lib/base-history";
+import { fetchComoBalance } from "../../../lib/json-rpc";
+import { GRAVITY_CONTRACTS } from "@objekt-stats/stats";
 
 export interface WalletGravityHistoryItem {
   cosmoPollId: number;
@@ -135,7 +100,7 @@ export const Route = createFileRoute("/api/wallet/gravity")({
         const current = isAddr(rawBase);
         const owner = current ? rawBase : rawAbstract;
         const balance = (id: number) => fetchComoBalance(
-          current ? BASE_RPC : abstractRpc,
+          current ? "https://mainnet.base.org" : abstractRpc,
           current ? BASE_COMO : GRAVITY_CONTRACTS.ABSTRACT_COMO,
           owner, id,
         );

@@ -1,10 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import {
-  fetchBaseHistory,
-  FIRST_NATIVE_BASE_BLOCK,
-  loadWalletHistory,
-} from "./base-wallet";
+import { fetchBaseHistory, FIRST_NATIVE_BASE_BLOCK } from "../base-history";
+import { loadWalletHistory } from "./base-wallet";
 
 const user = "0x" + "11".repeat(20);
 const old = "0x" + "22".repeat(20);
@@ -115,6 +112,52 @@ test("does not attribute a different wallet's history when the token sets disagr
   );
   assert.equal(data.abstract, null);
   assert.equal(data.base?.logs.length, 1);
+});
+
+test("retries a throttled batch without skipping any ranges", async (t) => {
+  const { fakeFetch } = mockChain();
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (Array.isArray(JSON.parse(String(init.body))) && attempts++ === 0) {
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": "1" },
+      });
+    }
+    return fakeFetch(url, init);
+  });
+  const result = await fetchBaseHistory(user);
+  assert.equal(attempts, 2);
+  assert.deepEqual(result.openingTokenIds, [42]);
+  assert.equal(result.logs.length, 1);
+});
+
+test("keeps verified history available if a refresh is throttled", async (t) => {
+  t.mock.method(globalThis, "fetch", mockChain().fakeFetch);
+  const saved = await loadWalletHistory(
+    identity,
+    "https://example.test",
+    bucket,
+  );
+  saved.base!.headBlock -= 1;
+  t.mock.restoreAll();
+  const { fakeFetch } = mockChain();
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) =>
+    JSON.parse(String(init.body)).method === "eth_getLogs"
+      ? new Response(null, { status: 429 })
+      : fakeFetch(url, init),
+  );
+  const cache = {
+    get: async () => ({ json: async () => saved }),
+  } as unknown as R2Bucket;
+  const response = await loadWalletHistory(
+    identity,
+    "https://example.test",
+    cache,
+  );
+  assert.equal(response.needsBaseRefresh, true);
+  assert.equal(response.base, saved.base);
+  assert.equal(response.abstract, saved.abstract);
 });
 
 test("rejects incomplete log ranges and incorrect balances", async (t) => {

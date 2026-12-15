@@ -10,6 +10,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { BASE_COMO, BASE_RPC } from "../lib/base-history";
+import { fetchComoBalance } from "../lib/json-rpc";
 import type { WalletGravityApiResponse } from "../routes/api/wallet/gravity";
 
 function formatDateShort(iso: string): string {
@@ -66,7 +68,15 @@ export function WalletGravityPanel({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as WalletGravityApiResponse;
       })
-      .then((json) => {
+      .then(async (json) => {
+        const balance = json.liveComoBalance;
+        if (baseAddress && (balance.triples === null || balance.artms === null)) {
+          [balance.triples, balance.artms] = await Promise.all([
+            balance.triples ?? fetchComoBalance(BASE_RPC, BASE_COMO, baseAddress, 1),
+            balance.artms ?? fetchComoBalance(BASE_RPC, BASE_COMO, baseAddress, 2),
+          ]);
+        }
+        if (controller.signal.aborted) return;
         setData(json);
         setLoading(false);
       })

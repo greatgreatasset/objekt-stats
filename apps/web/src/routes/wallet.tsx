@@ -53,6 +53,7 @@ import type {
   CosmoIdentity,
   WalletMemberInfo,
 } from "../lib/server/wallet-service";
+import { fetchBaseHistory, findAbstractOwner, matchesMigration, type BaseHistory } from "../lib/base-history";
 import { WalletGravityPanel } from "../components/WalletGravityPanel";
 
 export const Route = createFileRoute("/wallet")({
@@ -84,11 +85,8 @@ export const Route = createFileRoute("/wallet")({
 interface LookupApiResponse {
   identity: CosmoIdentity;
   warnings: string[];
-  base: {
-    address: string;
-    openingTokenIds: number[];
-    logs: WalletTransferLog[];
-  } | null;
+  needsBaseRefresh: boolean;
+  base: BaseHistory | null;
   abstract: {
     address: string | null;
     headBlock: number | null;
@@ -181,6 +179,59 @@ function explorerAddressUrl(chain: WalletTransferLog["chain"], address: string):
   return chain === "polygon"
     ? `https://polygonscan.com/address/${address}`
     : `https://abscan.org/address/${address}`;
+}
+
+// Read public logs directly when the shared Worker RPC quota is exhausted.
+// Client results stay in this tab and are never written to the shared archive.
+async function refreshBase(data: LookupApiResponse): Promise<LookupApiResponse> {
+  let base: BaseHistory;
+  try {
+    base = await fetchBaseHistory(data.identity.address, data.base);
+  } catch {
+    if (data.base) return {
+      ...data,
+      warnings: [...data.warnings, "Showing the last verified Base balance. Recent transfers may be missing."],
+    };
+    throw new Error("Could not verify Base transfers. Please retry the lookup.");
+  }
+  const ids = base.openingTokenIds;
+  if (data.identity.inputType === "address" && !ids.length && !base.logs.length) {
+    return {
+      ...data, base: null, needsBaseRefresh: false,
+      polygon: { ...data.polygon, address: data.identity.address, loaded: false },
+    };
+  }
+  let history = data;
+  if (ids.length && !data.abstract.address) {
+    try {
+      const old = await findAbstractOwner(ids, "https://api.mainnet.abs.xyz");
+      if (old) {
+        const res = await fetch("/api/wallet/lookup?q=" + encodeURIComponent(old));
+        const archive = await res.json() as LookupApiResponse;
+        if (res.ok && archive.abstract.address === old && matchesMigration(old, archive.abstract.logs, ids)) {
+          history = archive;
+        }
+      }
+    } catch {
+      // The verified Base balance can still be shown if the archive is unavailable.
+    }
+  }
+  const warnings = [...history.warnings];
+  if (!history.abstract.address && !data.base) {
+    warnings.push(ids.length
+      ? "Base holdings are verified, but earlier wallet history could not be linked. Spend only includes Base activity."
+      : "No Objekts migrated to this address. For earlier activity, search your previous wallet address.");
+  }
+  const unresolved = new Set(history.unresolvedTokenIds);
+  const missing = new Set(history.missingTokenIds);
+  for (const id of [...ids, ...base.logs.map(log => log.tokenId)]) {
+    if (!history.metadata[id] && !missing.has(id)) unresolved.add(id);
+  }
+  return {
+    ...history, identity: data.identity, base, warnings,
+    needsBaseRefresh: false,
+    unresolvedTokenIds: [...unresolved],
+  };
 }
 
 function WalletCostPage() {
@@ -452,7 +503,7 @@ function WalletCostPage() {
         const res = await fetch(
           `/api/wallet/lookup?q=${encodeURIComponent(clean)}`,
         );
-        const data = (await res.json()) as LookupApiResponse;
+        let data = (await res.json()) as LookupApiResponse;
         if (activeRunIdRef.current !== runId) return;
 
         if (!res.ok || data.error) {
@@ -461,6 +512,10 @@ function WalletCostPage() {
           return;
         }
 
+        if (data.needsBaseRefresh) {
+          data = await refreshBase(data);
+          if (activeRunIdRef.current !== runId) return;
+        }
         setIdentity(data.identity);
         setBase(data.base);
         setWarnings(data.warnings ?? []);
