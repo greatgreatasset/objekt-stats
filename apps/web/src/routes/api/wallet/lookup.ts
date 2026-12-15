@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
+import { loadWalletHistory } from "../../../lib/server/base-wallet";
 import { toApolloSlug } from "@objekt-stats/stats";
 import {
   POLYGON_ERAS,
   createWalletDb,
   detectLegacyPolygonAddress,
-  fetchAbstractWalletLogs,
   getCachedPolygonLogs,
   loadWalletReferenceData,
   readCachedTokenMetadata,
@@ -43,21 +43,28 @@ export const Route = createFileRoute("/api/wallet/lookup")({
           const db = createWalletDb(env.DB);
           const abstractRpc = env.ABSTRACT_RPC_URL || "https://api.mainnet.abs.xyz";
 
-          const [abstractResult, refData, apolloDrops] = await Promise.all([
-            fetchAbstractWalletLogs(identity.address, abstractRpc),
+          const [{ base, abstract }, refData, apolloDrops] = await Promise.all([
+            loadWalletHistory(identity, abstractRpc, env.SNAPSHOTS),
             loadWalletReferenceData(db),
             loadAllApolloDrops(db),
           ]);
 
-          // Auto-discover pre-migration Polygon legacy address via ownerOf(migratedTokenId)
+          const warnings: string[] = [];
+          if (base && !base.openingTokenIds.length) {
+            warnings.push("No Objekts migrated to this address. To check earlier activity, search your previous wallet address.");
+          }
+          if (base?.openingTokenIds.length && !abstract) {
+            warnings.push("Base holdings are verified, but earlier wallet history could not be linked. Spend only includes Base activity.");
+          }
           let polygonAddress: string | null = null;
-          if (abstractResult.migratedTokenIds.length > 0) {
+          if (abstract?.migratedTokenIds.length) {
             polygonAddress = await detectLegacyPolygonAddress(
-              abstractResult.migratedTokenIds,
+              abstract.migratedTokenIds,
             );
+            if (!polygonAddress) warnings.push("The original Polygon wallet could not be verified. Earlier purchases are missing.");
           } else if (
             identity.inputType === "address" &&
-            abstractResult.logs.length === 0
+            !base && !abstract
           ) {
             // User may have pasted their old Polygon Ramper address directly
             polygonAddress = identity.address;
@@ -73,8 +80,9 @@ export const Route = createFileRoute("/api/wallet/lookup")({
           }
 
           // Gather all unique tokenIds known so far and read D1 metadata cache immediately
-          const tokenIdSet = new Set<number>();
-          for (const l of abstractResult.logs) tokenIdSet.add(l.tokenId);
+          const tokenIdSet = new Set<number>(base?.openingTokenIds);
+          for (const l of base?.logs ?? []) tokenIdSet.add(l.tokenId);
+          for (const l of abstract?.logs ?? []) tokenIdSet.add(l.tokenId);
           for (const l of polygonLogs ?? []) tokenIdSet.add(l.tokenId);
 
           const metaCache = await readCachedTokenMetadata(
@@ -97,17 +105,19 @@ export const Route = createFileRoute("/api/wallet/lookup")({
 
           return Response.json({
             identity,
+            warnings,
+            base,
             abstract: {
-              address: identity.address,
-              headBlock: abstractResult.headBlock,
-              logs: abstractResult.logs,
-              migratedTokenCount: abstractResult.migratedTokenIds.length,
+              address: abstract?.address ?? null,
+              headBlock: abstract?.headBlock ?? null,
+              logs: abstract?.logs ?? [],
+              migratedTokenCount: abstract?.migratedTokenIds.length ?? 0,
             },
             polygon: {
               address: polygonAddress,
               linkedAutomatically:
                 polygonAddress !== null && polygonAddress !== identity.address,
-              loaded: polygonFromCache || polygonAddress === null,
+              loaded: polygonFromCache || (!polygonAddress && !abstract?.migratedTokenIds.length),
               fromCache: polygonFromCache,
               logs: polygonLogs ?? [],
               eras: POLYGON_ERAS.map((e) => ({ index: e.index, label: e.label })),

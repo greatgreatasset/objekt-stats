@@ -210,15 +210,23 @@ function MethodologyPage() {
 
       <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6">
         <h2 className="text-lg font-semibold text-white">
-          6. User Cost Estimation &amp; Dual-Chain Wallet Linking
+          6. User Cost Estimation &amp; Wallet Linking
         </h2>
         <p className="text-sm leading-relaxed text-zinc-300">
           Because COSMO does not store fiat purchase prices on-chain, the{" "}
           <strong>User Cost Estimator</strong> reconstructs a collector&apos;s
-          complete Polygon + Abstract history and applies date-aware,
-          class-aware, and pack-size-aware historical pricing:
+          available Polygon, Abstract and Base history. It estimates costs using
+          the mint date, card class and pack size.
         </p>
         <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
+          <li>
+            <strong>December 2026 migration to Base.</strong> Nickname searches
+            start with the current Base wallet. We compare its migrated cards
+            with the holdings of the previous Abstract wallet. When the sets
+            match, we include the earlier transactions. Migrated cards count
+            toward holdings without adding a purchase. If the link cannot be
+            verified, we flag the missing history.
+          </li>
           <li>
             <strong>Automatic Polygon ↔ Abstract Wallet Linking:</strong> When
             Modhaus migrated from Polygon (Ramper) to Abstract Global Wallets in
@@ -433,7 +441,7 @@ function MethodologyPage() {
           The <code className="text-zinc-200">/gravity</code> tracker indexes
           every on-chain Gravity vote and post-poll reveal transaction directly
           across both Polygon (2022&ndash;Apr 2025) and Abstract (Apr
-          2025&ndash;present):
+          2025&ndash;Dec 2026).
         </p>
         <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
           <li>
@@ -466,7 +474,7 @@ function MethodologyPage() {
             against Objekt Sales Relative Share Index. Personal voting histories
             on <code className="text-zinc-200">/wallet</code> unify both the
             Abstract wallet and auto-linked legacy Polygon wallet alongside live
-            Abstract ERC-1155 unspent COMO balances.
+            Base COMO balances for current COSMO accounts.
           </li>
         </ul>
       </section>

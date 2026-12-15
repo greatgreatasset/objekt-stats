@@ -157,7 +157,7 @@ function inferClassFromNo(collectionNo: string): string {
   return "Unknown";
 }
 
-async function jsonRpc<T>(
+export async function jsonRpc<T>(
   rpcUrl: string,
   method: string,
   params: unknown[],
@@ -332,6 +332,7 @@ export async function fetchAbstractWalletLogs(
         throw err;
       }
     }
+    if (cursor <= endBlock) throw new Error("Incomplete Abstract history. Please retry.");
     return out;
   }
 

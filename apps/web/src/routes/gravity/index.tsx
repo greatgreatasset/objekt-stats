@@ -208,7 +208,7 @@ function GravityOverviewPage() {
               ACTIVE &amp; UPCOMING {artistName.toUpperCase()} GRAVITIES
             </div>
             <span className="text-[11px] font-mono text-zinc-400">
-              Synced live on Abstract every minute
+              Vote totals cover Polygon and Abstract only
             </span>
           </div>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">

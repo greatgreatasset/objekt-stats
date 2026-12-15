@@ -66,7 +66,7 @@ const KNOWN_TALK_PASS_BY_KEY = new Map<string, CuratedTalkPassCollection>(
   ]),
 );
 
-export type ChainId = "polygon" | "abstract";
+export type ChainId = "polygon" | "abstract" | "base";
 
 export interface WalletTransferLog {
   chain: ChainId;
@@ -366,6 +366,7 @@ export interface WalletCostSummary {
   physicalScans: number;
   freeRewards: number;
   gridsCompleted: number;
+  gridsCompletedBase: number;
   gridsCompletedAbstract: number;
   gridsCompletedPolygon: number;
   migratedGridScosCount: number;
@@ -386,6 +387,7 @@ export interface WalletCostSummary {
   unresolvedTokenCount: number;
 
   polygonLogCount: number;
+  baseLogCount: number;
   abstractLogCount: number;
   firstActivityAt: string | null;
   lastActivityAt: string | null;
@@ -412,6 +414,8 @@ export interface AnalyzeWalletCostInput {
   logs: readonly WalletTransferLog[];
   metadataByTokenId: ReadonlyMap<number, WalletTokenMetadata>;
   polygonLoaded: boolean;
+  /** When present, the Base migration snapshot supersedes all earlier holdings. */
+  baseOpeningTokenIds?: readonly number[];
   config?: Partial<PricingConfig>;
   curatedPriceBySlug?: ReadonlyMap<string, number>;
   apolloDropByKey?: ReadonlyMap<string, ApolloDropProvenance>;
@@ -861,7 +865,7 @@ function deduceTalkPassTier(
 }
 
 /**
- * Full dual-chain (Polygon + Abstract) forensic wallet transaction classifier
+ * Polygon, Abstract and Base forensic wallet transaction classifier
  * and historical cost estimator.
  *
  * Guarantees:
@@ -930,6 +934,7 @@ export function analyzeWalletCost(
   const logs: WalletTransferLog[] = [];
   let polygonLogCount = 0;
   let abstractLogCount = 0;
+  let baseLogCount = 0;
 
   for (const raw of input.logs) {
     const from = raw.from.toLowerCase();
@@ -944,7 +949,8 @@ export function analyzeWalletCost(
     dedupeKeys.add(key);
 
     if (raw.chain === "polygon") polygonLogCount++;
-    else abstractLogCount++;
+    else if (raw.chain === "abstract") abstractLogCount++;
+    else baseLogCount++;
 
     logs.push({
       ...raw,
@@ -954,15 +960,16 @@ export function analyzeWalletCost(
     });
   }
 
+  const chainOrder = { polygon: 0, abstract: 1, base: 2 };
   logs.sort(
     (a, b) =>
       a.timestamp.localeCompare(b.timestamp) ||
-      (a.chain === b.chain ? a.blockNumber - b.blockNumber : a.chain === "polygon" ? -1 : 1) ||
+      (a.chain === b.chain ? a.blockNumber - b.blockNumber : chainOrder[a.chain] - chainOrder[b.chain]) ||
       a.logIndex - b.logIndex,
   );
 
   // Track unique unresolved tokens
-  const allTokenIds = new Set<number>();
+  const allTokenIds = new Set<number>(input.baseOpeningTokenIds);
   for (const l of logs) allTokenIds.add(l.tokenId);
   let unresolvedTokenCount = 0;
   for (const id of allTokenIds) {
@@ -989,9 +996,10 @@ export function analyzeWalletCost(
     }
   }
 
-  // 3. Track currently held tokens accurately across Polygon -> Abstract
-  const heldTokens = new Set<number>();
+  // 3. Start with the migration balance and apply only subsequent transfers.
+  const heldTokens = new Set<number>(input.baseOpeningTokenIds);
   for (const l of logs) {
+    if (input.baseOpeningTokenIds && l.chain !== "base") continue;
     const key = `${l.chain}:${l.txHash}:${l.logIndex}`;
     if (userSet.has(l.to)) {
       // Migration bridge confirms ownership on Abstract without creating a duplicate tokenId
@@ -1120,6 +1128,7 @@ export function analyzeWalletCost(
   let physicalScans = 0;
   let freeRewards = 0;
   let gridsCompleted = 0;
+  let gridsCompletedBase = 0;
   let gridsCompletedAbstract = 0;
   let gridsCompletedPolygon = 0;
   let migratedGridScosCount = 0;
@@ -1775,6 +1784,7 @@ export function analyzeWalletCost(
         if (gridInfo && meta) {
           gridsCompleted++;
           if (l.chain === "abstract") gridsCompletedAbstract++;
+          else if (l.chain === "base") gridsCompletedBase++;
           else gridsCompletedPolygon++;
           gridFcosLocked += gridInfo.gridSize;
           if (gridInfo.editionId === "ed1") gridsEd1Count++;
@@ -2244,6 +2254,7 @@ export function analyzeWalletCost(
       physicalScans,
       freeRewards,
       gridsCompleted,
+      gridsCompletedBase,
       gridsCompletedAbstract,
       gridsCompletedPolygon,
       migratedGridScosCount,
@@ -2264,6 +2275,7 @@ export function analyzeWalletCost(
       unresolvedTokenCount,
 
       polygonLogCount,
+      baseLogCount,
       abstractLogCount,
       firstActivityAt,
       lastActivityAt,

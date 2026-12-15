@@ -73,7 +73,7 @@ export const Route = createFileRoute("/wallet")({
         {
           name: "description",
           content:
-            "Search any COSMO nickname or EVM wallet to inspect complete Polygon + Abstract Objekt transactions, trades, spins, physical scans, and historical cost estimation.",
+            "Search any COSMO nickname or EVM wallet to inspect Polygon, Abstract and Base Objekt transactions, trades, spins, physical scans, and historical cost estimation.",
         },
       ],
     };
@@ -83,9 +83,15 @@ export const Route = createFileRoute("/wallet")({
 
 interface LookupApiResponse {
   identity: CosmoIdentity;
-  abstract: {
+  warnings: string[];
+  base: {
     address: string;
-    headBlock: number;
+    openingTokenIds: number[];
+    logs: WalletTransferLog[];
+  } | null;
+  abstract: {
+    address: string | null;
+    headBlock: number | null;
     logs: WalletTransferLog[];
     migratedTokenCount: number;
   };
@@ -163,13 +169,15 @@ function normalizeMemberKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function explorerTxUrl(chain: "polygon" | "abstract", txHash: string): string {
+function explorerTxUrl(chain: WalletTransferLog["chain"], txHash: string): string {
+  if (chain === "base") return `https://basescan.org/tx/${txHash}`;
   return chain === "polygon"
     ? `https://polygonscan.com/tx/${txHash}`
     : `https://abscan.org/tx/${txHash}`;
 }
 
-function explorerAddressUrl(chain: "polygon" | "abstract", address: string): string {
+function explorerAddressUrl(chain: WalletTransferLog["chain"], address: string): string {
+  if (chain === "base") return `https://basescan.org/address/${address}`;
   return chain === "polygon"
     ? `https://polygonscan.com/address/${address}`
     : `https://abscan.org/address/${address}`;
@@ -185,6 +193,8 @@ function WalletCostPage() {
 
   // Loaded raw chain & metadata state
   const [identity, setIdentity] = useState<CosmoIdentity | null>(null);
+  const [base, setBase] = useState<LookupApiResponse["base"]>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [abstractAddress, setAbstractAddress] = useState<string | null>(null);
   const [polygonAddress, setPolygonAddress] = useState<string | null>(null);
   const [polygonAutoLinked, setPolygonAutoLinked] = useState(false);
@@ -236,7 +246,7 @@ function WalletCostPage() {
 
   // Ledger filters & UI state
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-  const [chainFilter, setChainFilter] = useState<"all" | "abstract" | "polygon">("all");
+  const [chainFilter, setChainFilter] = useState<"all" | WalletTransferLog["chain"]>("all");
   const [txSearch, setTxSearch] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [visibleCount, setVisibleCount] = useState(50);
@@ -413,6 +423,8 @@ function WalletCostPage() {
       setLoadingLookup(true);
       setLookupError(null);
       setIdentity(null);
+      setBase(null);
+      setWarnings([]);
       setAbstractAddress(null);
       setPolygonAddress(null);
       setPolygonAutoLinked(false);
@@ -450,6 +462,8 @@ function WalletCostPage() {
         }
 
         setIdentity(data.identity);
+        setBase(data.base);
+        setWarnings(data.warnings ?? []);
         setAbstractAddress(data.abstract.address);
         setPolygonAddress(data.polygon.address);
         setPolygonAutoLinked(data.polygon.linkedAutomatically);
@@ -648,16 +662,16 @@ function WalletCostPage() {
     return map;
   }, [memberInfoList]);
 
-  // Combined dual-chain analysis (recalculates instantaneously on pricing edits!)
+  // Combined wallet analysis (recalculates instantaneously on pricing edits!)
   const analysis = useMemo(() => {
-    if (!identity || !abstractAddress) return null;
-    const addresses = [abstractAddress];
-    if (polygonAddress && polygonAddress !== abstractAddress) {
-      addresses.push(polygonAddress);
-    }
+    if (!identity) return null;
+    const addresses = [base?.address, abstractAddress, polygonAddress].filter(
+      (address): address is string => !!address,
+    );
     return analyzeWalletCost({
       userAddresses: addresses,
-      logs: [...polygonLogs, ...abstractLogs],
+      logs: [...polygonLogs, ...abstractLogs, ...(base?.logs ?? [])],
+      baseOpeningTokenIds: base?.openingTokenIds,
       metadataByTokenId: metadataMap,
       polygonLoaded,
       config: pricingConfig,
@@ -667,6 +681,7 @@ function WalletCostPage() {
     });
   }, [
     identity,
+    base,
     abstractAddress,
     polygonAddress,
     polygonLogs,
@@ -873,23 +888,18 @@ function WalletCostPage() {
           <div className="max-w-3xl space-y-2.5">
             <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1 text-[11px] font-mono text-zinc-300">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Dual-Chain Forensic Cost Estimator</span>
+              <span>Wallet Cost Estimator</span>
               <span className="text-zinc-600">•</span>
               <span className="text-zinc-400">
-                Auto-Links Polygon + Abstract • Excludes Spins &amp; Migrations
+                Polygon · Abstract · Base • Excludes Spins &amp; Migrations
               </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
               COSMO User Cost &amp; Transaction Estimator
             </h1>
             <p className="text-sm leading-relaxed text-zinc-400">
-              Look up any COSMO nickname or EVM wallet to audit every primary
-              purchase, multi-pack bundle, physical QR scan, COSMO Spin, and
-              reciprocal trade across{" "}
-              <strong className="text-zinc-200">Polygon (2022–Apr 2025)</strong>{" "}
-              and{" "}
-              <strong className="text-zinc-200">Abstract (Apr 2025–present)</strong>{" "}
-              with date-aware historical pricing.
+              Search a COSMO nickname for current Base holdings and linked history on Abstract and Polygon.
+              Enter an older wallet address to view its historical activity.
             </p>
           </div>
 
@@ -944,8 +954,8 @@ function WalletCostPage() {
         <section className="grid gap-4 md:grid-cols-3">
           <FeatureInfoCard
             icon={<Link2 className="h-4 w-4 text-sky-400" />}
-            title="Automatic Polygon ↔ Abstract Linking"
-            body="When Modhaus migrated COSMO to Abstract in April 2025, users received new Abstract smart wallets. We automatically verify legacy Polygon ownership via on-chain ownerOf() so 2022–2025 history is seamlessly linked without double-counting migrated cards."
+            title="Automatic wallet linking"
+            body="We match migrated Objekts to earlier wallets on Abstract and Polygon. Cards carried over in April 2025 and December 2026 do not count as new purchases."
           />
           <FeatureInfoCard
             icon={<RefreshCw className="h-4 w-4 text-emerald-400" />}
@@ -987,7 +997,7 @@ function WalletCostPage() {
                       {identity.nickname ?? shortenAddress(identity.address)}
                     </h2>
                     <span
-                      title={`Native Digital Grid SCO completions minted directly to this account (${analysis.summary.gridsCompletedPolygon} Polygon + ${analysis.summary.gridsCompletedAbstract} Abstract; excludes traded-in SCOs)`}
+                      title={`Native Digital Grid SCO completions minted directly to this account (${analysis.summary.gridsCompletedPolygon} Polygon + ${analysis.summary.gridsCompletedAbstract} Abstract + ${analysis.summary.gridsCompletedBase} Base, excluding traded-in SCOs)`}
                       className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-200"
                     >
                       <LayoutGrid className="h-3 w-3 text-emerald-400" />
@@ -1010,6 +1020,18 @@ function WalletCostPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono">
+                    {base && (
+                      <a
+                        href={explorerAddressUrl("base", base.address)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-zinc-400 hover:text-sky-300"
+                      >
+                        <span className="text-zinc-500">Base:</span>
+                        <span>{shortenAddress(base.address)}</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                     {abstractAddress && (
                       <a
                         href={explorerAddressUrl("abstract", abstractAddress)}
@@ -1108,8 +1130,7 @@ function WalletCostPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2 text-amber-300">
                     <span>
                       Note: Polygon archive had a partial timeout ({polygonProgress.error}).
-                      Abstract history is complete; you can retry or toggle unverified
-                      pre-migration estimation below.
+                      Retry to include earlier purchases.
                     </span>
                     <button
                       type="button"
@@ -1125,11 +1146,22 @@ function WalletCostPage() {
               </div>
             )}
 
+            {warnings.map(message => (
+              <p key={message} role="status" className="text-sm text-amber-300">{message}</p>
+            ))}
+
             {/* Chain coverage pills */}
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400">
-              <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5">
-                Abstract: {analysis.summary.abstractLogCount.toLocaleString()} transfers
-              </span>
+              {base && (
+                <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300">
+                  Base: {analysis.summary.baseLogCount.toLocaleString()} transfers · {base.openingTokenIds.length.toLocaleString()} migrated
+                </span>
+              )}
+              {abstractAddress && (
+                <span className="rounded-md border border-zinc-800 bg-zinc-950 px-2 py-0.5">
+                  Abstract: {analysis.summary.abstractLogCount.toLocaleString()} transfers
+                </span>
+              )}
               {polygonAddress && (
                 <span
                   className={`rounded-md border px-2 py-0.5 ${
@@ -1380,6 +1412,7 @@ function WalletCostPage() {
                       ? `${analysis.summary.gridsCompletedPolygon} Polygon + `
                       : ""}
                     {analysis.summary.gridsCompletedAbstract} Abstract
+                    {base && ` + ${analysis.summary.gridsCompletedBase} Base`}
                   </p>
                 </div>
               </div>
@@ -2086,6 +2119,7 @@ function WalletCostPage() {
 
           {/* Gravity Voting History & Live COMO Balance */}
           <WalletGravityPanel
+            baseAddress={base?.address ?? null}
             abstractAddress={abstractAddress}
             polygonAddress={polygonAddress}
             nickname={identity.nickname}
@@ -2106,7 +2140,7 @@ function WalletCostPage() {
                 </div>
 
                 <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11px] font-mono">
-                  {(["all", "abstract", "polygon"] as const).map((ch) => (
+                  {(["all", "base", "abstract", "polygon"] as const).map((ch) => (
                     <button
                       key={ch}
                       type="button"
@@ -2460,7 +2494,7 @@ function ActivityRow({
                 className="inline-flex items-center gap-1 text-zinc-400 hover:text-white"
               >
                 <span>
-                  {activity.chain === "polygon" ? "Polygonscan" : "Abscan"}
+                  {activity.chain === "polygon" ? "Polygonscan" : activity.chain === "base" ? "Basescan" : "Abscan"}
                 </span>
                 <ExternalLink className="h-3 w-3" />
               </a>

@@ -24,10 +24,12 @@ function formatDateShort(iso: string): string {
 }
 
 export function WalletGravityPanel({
+  baseAddress,
   abstractAddress,
   polygonAddress,
   nickname,
 }: {
+  baseAddress: string | null;
   abstractAddress: string | null;
   polygonAddress: string | null;
   nickname: string | null;
@@ -41,7 +43,7 @@ export function WalletGravityPanel({
   );
 
   useEffect(() => {
-    if (!abstractAddress && !polygonAddress) {
+    if (!baseAddress && !abstractAddress && !polygonAddress) {
       setData(null);
       return;
     }
@@ -52,6 +54,7 @@ export function WalletGravityPanel({
     setShowAll(false);
 
     const params = new URLSearchParams();
+    if (baseAddress) params.set("base", baseAddress);
     if (abstractAddress) params.set("abstract", abstractAddress);
     if (polygonAddress) params.set("polygon", polygonAddress);
     if (nickname) params.set("nickname", nickname);
@@ -74,9 +77,9 @@ export function WalletGravityPanel({
       });
 
     return () => controller.abort();
-  }, [abstractAddress, polygonAddress, nickname]);
+  }, [baseAddress, abstractAddress, polygonAddress, nickname]);
 
-  if (!abstractAddress && !polygonAddress) return null;
+  if (!baseAddress && !abstractAddress && !polygonAddress) return null;
 
   const filteredHistory = (data?.history ?? []).filter(
     (h) => artistFilter === "all" || h.artistId === artistFilter,
@@ -94,11 +97,7 @@ export function WalletGravityPanel({
             Gravity Voting History &amp; COMO Balance
           </h3>
           <p className="text-xs text-zinc-400 mt-0.5">
-            On-chain COMO burned across Polygon &amp; Abstract Gravities
-            {polygonAddress && polygonAddress !== abstractAddress
-              ? " (combining Abstract + linked Polygon wallet)"
-              : ""}
-            .
+            Voting history covers Polygon and Abstract through the December 2026 migration.
           </p>
         </div>
 
@@ -133,7 +132,7 @@ export function WalletGravityPanel({
       {loading && (
         <div className="flex items-center gap-2 py-4 text-xs text-zinc-400">
           <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-          Loading live Abstract COMO balance &amp; dual-chain Gravity votes...
+          Loading COMO balance &amp; historical Gravity votes...
         </div>
       )}
 
@@ -150,13 +149,13 @@ export function WalletGravityPanel({
             <div className="rounded-xl border border-zinc-800/80 bg-[#0d0d10] p-3">
               <div className="text-[11px] text-zinc-500 flex items-center gap-1">
                 <Coins className="h-3 w-3 text-amber-400" />
-                Live Unspent COMO
+                {baseAddress ? "Live Unspent COMO" : "Historical COMO"}
               </div>
               <div className="mt-1 font-mono text-base font-bold text-white tabular-nums">
                 {data.liveComoBalance.triples !== null ||
                 data.liveComoBalance.artms !== null ? (
                   <>
-                    {(data.liveComoBalance.triples ?? 0).toLocaleString()}{" "}
+                    {data.liveComoBalance.triples?.toLocaleString() ?? "—"}{" "}
                     <span className="text-[11px] font-normal text-sky-400">
                       tripleS
                     </span>
@@ -171,7 +170,7 @@ export function WalletGravityPanel({
                 )}
               </div>
               <div className="text-[10px] font-mono text-zinc-500">
-                Abstract ERC-1155 live
+                {baseAddress ? "Base" : "Abstract"} ERC-1155
               </div>
             </div>
 

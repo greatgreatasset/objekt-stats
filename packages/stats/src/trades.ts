@@ -51,7 +51,7 @@ export const MAX_ASYMMETRIC_SIDE_SIZE = 10;
 export interface P2PTransferEvent {
   txHash: string;
   logIndex: number;
-  chain: "polygon" | "abstract";
+  chain: "polygon" | "abstract" | "base";
   blockNumber: number;
   transferredAt: string; // ISO UTC
   from: string;
@@ -67,7 +67,7 @@ export interface TradeDetectionOptions {
 
 export interface DetectedTrade {
   tradeId: string;
-  chain: "polygon" | "abstract";
+  chain: "polygon" | "abstract" | "base";
   walletA: string;
   walletB: string;
   startedAt: string;
@@ -95,7 +95,7 @@ export function makeTransferKey(txHash: string, logIndex: number): string {
 }
 
 export function makeWalletPairKey(
-  chain: "polygon" | "abstract",
+  chain: "polygon" | "abstract" | "base",
   addr1: string,
   addr2: string,
 ): { pairKey: string; walletA: string; walletB: string } {
@@ -132,7 +132,7 @@ interface InternalTransfer {
 }
 
 function classifyPairSessions(
-  chain: "polygon" | "abstract",
+  chain: "polygon" | "abstract" | "base",
   walletA: string,
   walletB: string,
   items: InternalTransfer[],
@@ -280,7 +280,7 @@ export function detectTradesFromTransfers(
   const byPair = new Map<
     string,
     {
-      chain: "polygon" | "abstract";
+      chain: "polygon" | "abstract" | "base";
       walletA: string;
       walletB: string;
       items: InternalTransfer[];

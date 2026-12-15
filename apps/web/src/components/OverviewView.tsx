@@ -439,8 +439,8 @@ export function OverviewView({
               <span className="font-normal text-zinc-400">Objekt Stats</span>
             </h1>
             <p className="text-sm text-zinc-400">
-              All-time unique COSMO buyers, paid primary mints, Spin burns, and
-              member demand across Polygon and Abstract.
+              Buyer, mint, Spin and member statistics cover Polygon and Abstract through December 7, 2026.
+              Base activity is available in User Cost.
             </p>
           </div>
 
@@ -470,7 +470,7 @@ export function OverviewView({
                     : "text-zinc-400"
               }
             >
-              {formatSyncAge(data.abstractLagMinutes, isSyncStalled)}
+              Abstract · {formatSyncAge(data.abstractLagMinutes, isSyncStalled)}
             </span>
           </div>
         </div>

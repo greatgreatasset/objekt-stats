@@ -39,6 +39,37 @@ function mkMeta(
 }
 
 describe("analyzeWalletCost", () => {
+  it("counts only new Base activity and reconstructs holdings from the migration snapshot", () => {
+    const base = "0x1111111111111111111111111111111111111111";
+    const old: WalletTransferLog = {
+      chain: "abstract", txHash: "0xold", logIndex: 0, blockNumber: 80_000_000,
+      timestamp: "2026-10-01T00:00:00Z", from: ZERO_ADDRESS, to: USER_ABS, tokenId: 30_000_000,
+    };
+    const mint: WalletTransferLog = {
+      ...old, chain: "base", txHash: "0xnew", blockNumber: 68_000_000,
+      timestamp: "2026-12-08T04:00:00Z", to: base, tokenId: 32_000_000,
+    };
+    const input = {
+      userAddresses: [USER_ABS, base], polygonLoaded: true,
+      metadataByTokenId: new Map([old.tokenId, mint.tokenId].map(id => [id, mkMeta(id)])),
+    };
+    const res = analyzeWalletCost({
+      ...input, baseOpeningTokenIds: [old.tokenId],
+      logs: [mint, old, mint, {
+        ...mint, txHash: "0xsold", from: base, to: FRIEND, tokenId: old.tokenId, logIndex: 1,
+      }],
+    });
+    expect(res.summary.currentlyHeld).toBe(1);
+    expect(res.summary.abstractLogCount).toBe(1);
+    expect(res.summary.baseLogCount).toBe(2);
+    expect(res.summary.paidDigitalMints).toBe(2);
+    expect(res.summary.totalTransactions).toBe(3);
+    const migratedOnly = analyzeWalletCost({ ...input, baseOpeningTokenIds: [old.tokenId], logs: [] });
+    expect(migratedOnly.summary.currentlyHeld).toBe(1);
+    expect(migratedOnly.summary.estimatedTotalUsd).toBe(0);
+    expect(analyzeWalletCost({ ...input, baseOpeningTokenIds: [], logs: [old] }).summary.currentlyHeld).toBe(0);
+  });
+
   it("prevents double-counting Polygon -> Abstract migrated tokens when Polygon history is loaded", () => {
     const logs: WalletTransferLog[] = [
       // Originally minted on Polygon in 2024 (pre-Web Shop -> App Store pricing)

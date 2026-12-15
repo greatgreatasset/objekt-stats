@@ -1,12 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
+import { BASE_COMO, BASE_RPC } from "../../../lib/server/base-wallet";
 import {
   GRAVITY_CONTRACTS,
   encodeErc1155BalanceOfCall,
 } from "@objekt-stats/stats";
 
-async function fetchAbstractComoBalance(
+async function fetchComoBalance(
   rpcUrl: string,
+  contract: string,
   walletAddress: string,
   tokenId: number,
 ): Promise<number | null> {
@@ -20,7 +22,7 @@ async function fetchAbstractComoBalance(
         method: "eth_call",
         params: [
           {
-            to: GRAVITY_CONTRACTS.ABSTRACT_COMO,
+            to: contract,
             data: encodeErc1155BalanceOfCall(walletAddress, tokenId),
           },
           "latest",
@@ -30,7 +32,7 @@ async function fetchAbstractComoBalance(
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { result?: string };
-    if (!json.result || json.result === "0x") return 0;
+    if (!json.result || json.result === "0x") return null;
     return Number(BigInt(json.result));
   } catch {
     return null;
@@ -92,6 +94,7 @@ export const Route = createFileRoute("/api/wallet/gravity")({
     handlers: {
       GET: async ({ request }) => {
         const url = new URL(request.url);
+        const rawBase = (url.searchParams.get("base") ?? "").trim().toLowerCase();
         const rawAbstract = (url.searchParams.get("abstract") ?? "")
           .trim()
           .toLowerCase();
@@ -102,12 +105,12 @@ export const Route = createFileRoute("/api/wallet/gravity")({
 
         const isAddr = (s: string) => /^0x[a-f0-9]{40}$/.test(s);
         const wallets = Array.from(
-          new Set([rawAbstract, rawPolygon].filter(isAddr)),
+          new Set([rawBase, rawAbstract, rawPolygon].filter(isAddr)),
         );
 
         if (wallets.length === 0) {
           return Response.json(
-            { error: "Provide at least one valid 0x wallet address (`abstract` or `polygon`)." },
+            { error: "Provide at least one valid 0x wallet address (`base`, `abstract` or `polygon`)." },
             { status: 400 },
           );
         }
@@ -129,11 +132,15 @@ export const Route = createFileRoute("/api/wallet/gravity")({
           }
         }
 
-        const [triplesBal, artmsBal] = isAddr(rawAbstract)
-          ? await Promise.all([
-              fetchAbstractComoBalance(abstractRpc, rawAbstract, 1),
-              fetchAbstractComoBalance(abstractRpc, rawAbstract, 2),
-            ])
+        const current = isAddr(rawBase);
+        const owner = current ? rawBase : rawAbstract;
+        const balance = (id: number) => fetchComoBalance(
+          current ? BASE_RPC : abstractRpc,
+          current ? BASE_COMO : GRAVITY_CONTRACTS.ABSTRACT_COMO,
+          owner, id,
+        );
+        const [triplesBal, artmsBal] = isAddr(owner)
+          ? await Promise.all([balance(1), balance(2)])
           : [null, null];
 
         let rows: Array<{
