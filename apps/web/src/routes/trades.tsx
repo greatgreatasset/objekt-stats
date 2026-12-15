@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowLeftRight, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import { compareSeasonsDesc } from "@objekt-stats/stats";
 import type { ArtistSlug } from "../lib/server/queries";
 import {
   getTradesDashboard,
@@ -100,9 +101,9 @@ function TradesPage() {
 
   const seasons = useMemo(
     () =>
-      Array.from(new Set(data.collections.map((c) => c.season)))
-        .sort()
-        .reverse(),
+      Array.from(new Set(data.collections.map((c) => c.season))).sort((a, b) =>
+        compareSeasonsDesc(a, b),
+      ),
     [data.collections],
   );
 

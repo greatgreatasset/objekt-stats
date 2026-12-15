@@ -10,6 +10,8 @@
  *    in that transaction — accounting for Modhaus's multi-wallet relayer batching!)
  */
 
+import { compareSeasonsDesc } from "./seasons.js";
+
 export type SpinRarityTierId =
   | "ultra_rare"
   | "very_rare"
@@ -586,7 +588,10 @@ export function computeSpinAnalytics(params: {
         estPremierPulls: sPremier,
       };
     })
-    .sort((a, b) => b.spunCount - a.spunCount);
+    .sort(
+      (a, b) =>
+        compareSeasonsDesc(a.season, b.season) || b.spunCount - a.spunCount,
+    );
 
   // Member leaderboard rows
   const activeMembers = Array.from(memberAcc.values()).filter(

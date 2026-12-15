@@ -25,6 +25,7 @@ import {
   classifyCollectionForEarnings,
   classifyFcoGridEdition,
   classifyGridRewardSco,
+  compareSeasonsDesc,
   computeEditionGridSupply,
   computeMemberEarnings,
   computeSpinAnalytics,
@@ -1919,7 +1920,7 @@ export const getSpinAnalytics = createServerFn({ method: "GET" })
 
     const availableSeasons = Array.from(
       new Set(rawCols.map((c) => c.season).filter(Boolean)),
-    ).sort((a, b) => b.localeCompare(a));
+    ).sort((a, b) => compareSeasonsDesc(a, b));
 
     const spinInputs: SpinCollectionInput[] = rawCols.map((c) => ({
       slug: c.slug,

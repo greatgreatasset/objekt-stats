@@ -10,6 +10,7 @@ import {
   type SpinCollectionInput,
   type SpinMemberInfo,
 } from "./spins.js";
+import { compareSeasonsDesc } from "./seasons.js";
 
 const MEMBERS: SpinMemberInfo[] = [
   {
@@ -205,5 +206,83 @@ describe("COSMO Spin analytics helpers", () => {
     expect(paired[0]!.delaySeconds).toBe(18);
     expect(paired[1]!.rewardMint).toBeNull(); // 4-pack ignored -> Blank
     expect(paired[2]!.rewardMint).toBeNull(); // No mint -> Blank
+  });
+
+  it("orders seasons chronologically newest-first in spin breakdown and season helper", () => {
+    const unsorted = ["Atom01", "Ever01", "Cream02", "Divine02", "Atom02", "Binary02"];
+    expect([...unsorted].sort((a, b) => compareSeasonsDesc(a, b))).toEqual([
+      "Divine02",
+      "Cream02",
+      "Binary02",
+      "Atom02",
+      "Ever01",
+      "Atom01",
+    ]);
+
+    const collections: SpinCollectionInput[] = [
+      {
+        slug: "triples-ever01-yooyeon-101z",
+        collectionId: "Ever01 YooYeon 101Z",
+        artistId: "triples",
+        memberId: "triples-yooyeon",
+        rawMemberName: "YooYeon",
+        season: "Ever01",
+        objektClass: "First",
+        collectionNo: "101Z",
+        onOffline: "online",
+        totalMints: 20000,
+        spunCount: 9000,
+        frontImageUrl: null,
+        apolloTotalCopies: null,
+        apolloMedianPriceUsd: null,
+        apolloListingCount: null,
+      },
+      {
+        slug: "triples-divine02-yooyeon-101z",
+        collectionId: "Divine02 YooYeon 101Z",
+        artistId: "triples",
+        memberId: "triples-yooyeon",
+        rawMemberName: "YooYeon",
+        season: "Divine02",
+        objektClass: "First",
+        collectionNo: "101Z",
+        onOffline: "online",
+        totalMints: 5000,
+        spunCount: 500,
+        frontImageUrl: null,
+        apolloTotalCopies: null,
+        apolloMedianPriceUsd: null,
+        apolloListingCount: null,
+      },
+      {
+        slug: "triples-cream02-yooyeon-101z",
+        collectionId: "Cream02 YooYeon 101Z",
+        artistId: "triples",
+        memberId: "triples-yooyeon",
+        rawMemberName: "YooYeon",
+        season: "Cream02",
+        objektClass: "First",
+        collectionNo: "101Z",
+        onOffline: "online",
+        totalMints: 15000,
+        spunCount: 6000,
+        frontImageUrl: null,
+        apolloTotalCopies: null,
+        apolloMedianPriceUsd: null,
+        apolloListingCount: null,
+      },
+    ];
+
+    const res = computeSpinAnalytics({
+      artistId: "triples",
+      members: MEMBERS,
+      collections,
+    });
+
+    expect(res.seasons.map((s) => s.season)).toEqual([
+      "Divine02",
+      "Cream02",
+      "Ever01",
+    ]);
   });
 });

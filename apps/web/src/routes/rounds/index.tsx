@@ -1,7 +1,17 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import { compareSeasonsDesc } from "@objekt-stats/stats";
 import { getArtistOverview, type ArtistSlug } from "../../lib/server/queries";
+
+function compareStartAtDesc(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
+    return bMs - aMs;
+  }
+  return b.localeCompare(a);
+}
 
 export const Route = createFileRoute("/rounds/")({
   validateSearch: (search: Record<string, unknown>): { artist?: ArtistSlug } => ({
@@ -16,28 +26,42 @@ function RoundsPage() {
   const data = Route.useLoaderData();
   const { artist } = Route.useSearch();
   const [filter, setFilter] = useState<
+    | "all"
     | "popularity"
     | "solo"
-    | "all"
     | "First"
     | "Double"
     | "random"
     | "physical"
     | "reward"
     | "subscription"
-  >("popularity");
+  >("all");
   const [seasonFilter, setSeasonFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
-  const [sortBy, setSortBy] = useState<"buyers" | "mints" | "date" | "members">(
-    "buyers",
+  const [sortBy, setSortBy] = useState<"date" | "buyers" | "mints" | "members">(
+    "date",
   );
 
   const artistName = data.artist?.name ?? (artist === "artms" ? "ARTMS" : "tripleS");
   const memberById = new Map(data.members.map((m) => [m.id, m]));
-  const seasons = useMemo(
-    () => Array.from(new Set(data.rounds.map((r) => r.season))).sort().reverse(),
-    [data.rounds],
-  );
+  const seasons = useMemo(() => {
+    const latestBySeason = new Map<string, string>();
+    for (const r of data.rounds) {
+      const prev = latestBySeason.get(r.season);
+      if (!prev || compareStartAtDesc(r.startAt, prev) < 0) {
+        latestBySeason.set(r.season, r.startAt);
+      }
+    }
+    return Array.from(latestBySeason.entries())
+      .sort(([seasonA, tsA], [seasonB, tsB]) =>
+        compareSeasonsDesc(seasonA, seasonB, tsA, tsB),
+      )
+      .map(([season]) => season);
+  }, [data.rounds]);
+  const activeSeasonFilter =
+    seasonFilter !== "all" && seasons.includes(seasonFilter)
+      ? seasonFilter
+      : "all";
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -58,7 +82,7 @@ function RoundsPage() {
         if (filter === "physical" && r.saleMechanic !== "physical_scan") return false;
         if (filter === "reward" && r.saleMechanic !== "reward") return false;
         if (filter === "subscription" && r.saleMechanic !== "subscription") return false;
-        if (seasonFilter !== "all" && r.season !== seasonFilter) return false;
+        if (activeSeasonFilter !== "all" && r.season !== activeSeasonFilter) return false;
         if (
           q &&
           !r.title.toLowerCase().includes(q) &&
@@ -76,9 +100,13 @@ function RoundsPage() {
         if (sortBy === "buyers") return b.uniqueBuyers - a.uniqueBuyers || b.totalMints - a.totalMints;
         if (sortBy === "mints") return b.totalMints - a.totalMints;
         if (sortBy === "members") return b.participatingMembers - a.participatingMembers;
-        return b.startAt.localeCompare(a.startAt);
+        return (
+          compareStartAtDesc(a.startAt, b.startAt) ||
+          b.uniqueBuyers - a.uniqueBuyers ||
+          b.totalMints - a.totalMints
+        );
       });
-  }, [data.rounds, filter, seasonFilter, query, sortBy]);
+  }, [data.rounds, filter, activeSeasonFilter, query, sortBy]);
 
   return (
     <div className="space-y-6">
@@ -87,8 +115,9 @@ function RoundsPage() {
           {artistName} <span className="font-normal text-zinc-400">Sale Rounds</span>
         </h1>
         <p className="text-sm text-zinc-400">
-          Defaults to multi-member Paid Public Sales. Switch filters to inspect
-          Solo Drops, Random Packs, SCO grid rewards, Pass+, or Physical QR scans.
+          Showing all indexed releases, most recent first. Switch filters to
+          inspect Member-Select Paid, Solo Drops, Random Packs, SCO grid
+          rewards, Pass+, or Physical QR scans.
         </p>
       </header>
 
@@ -107,7 +136,7 @@ function RoundsPage() {
           </div>
 
           <select
-            value={seasonFilter}
+            value={activeSeasonFilter}
             onChange={(e) => setSeasonFilter(e.target.value)}
             aria-label="Filter by season"
             className="rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
@@ -124,15 +153,15 @@ function RoundsPage() {
             value={sortBy}
             onChange={(e) =>
               setSortBy(
-                e.target.value as "buyers" | "mints" | "date" | "members",
+                e.target.value as "date" | "buyers" | "mints" | "members",
               )
             }
             aria-label="Sort sale rounds"
             className="rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
           >
+            <option value="date">Sort: Most Recent</option>
             <option value="buyers">Sort: Most Unique Buyers</option>
             <option value="mints">Sort: Highest Mint Volume</option>
-            <option value="date">Sort: Most Recent</option>
             <option value="members">Sort: Most Members</option>
           </select>
         </div>
@@ -140,6 +169,7 @@ function RoundsPage() {
         <div className="flex flex-wrap gap-1.5">
           {(
             [
+              ["all", `All Releases (${data.rounds.length})`],
               [
                 "popularity",
                 `Member-Select Paid (${data.rounds.filter((r) => r.includeInPopularity).length})`,
@@ -148,7 +178,6 @@ function RoundsPage() {
                 "solo",
                 `Solo Drops (${data.rounds.filter((r) => r.participatingMembers === 1).length})`,
               ],
-              ["all", `All Releases (${data.rounds.length})`],
               ["First", "First (FCO)"],
               ["Double", "Double (DCO)"],
               ["random", "Random / Unit Packs"],
