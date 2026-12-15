@@ -189,13 +189,21 @@ export const getGravityOverview = createServerFn({ method: "GET" })
         db
           .select()
           .from(syncState)
-          .where(inArray(syncState.chain, ["abstract_gravity", `gravity_voters_${artistId}`])),
+          .where(
+            inArray(syncState.chain, [
+              "base_gravity",
+              "abstract_gravity",
+              `gravity_voters_${artistId}`,
+            ]),
+          ),
       ]);
       gravityRows = gRes;
       pollRows = pRes;
       topVoterRows = vRes;
       memberStatRows = mRes;
-      gravitySyncRow = syncRes.find((s) => s.chain === "abstract_gravity");
+      gravitySyncRow =
+        syncRes.find((s) => s.chain === "base_gravity") ??
+        syncRes.find((s) => s.chain === "abstract_gravity");
       const voterCountRow = syncRes.find((s) => s.chain === `gravity_voters_${artistId}`);
       uniqueVotersAllTime =
         voterCountRow?.totalTokensIndexed ??

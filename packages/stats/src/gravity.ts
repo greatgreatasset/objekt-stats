@@ -7,14 +7,18 @@
  */
 
 export type GravityArtistId = "triples" | "artms";
-export type GravityChain = "polygon" | "abstract";
+export type GravityChain = "polygon" | "abstract" | "base";
 
 export const ABSTRACT_GRAVITY_MIGRATION_ISO = "2025-04-18T11:24:00.000Z";
 export const ABSTRACT_GRAVITY_MIGRATION_MS = Date.parse(
   ABSTRACT_GRAVITY_MIGRATION_ISO,
 );
+export const BASE_GRAVITY_MIGRATION_ISO = "2026-12-07T17:37:06.000Z";
+export const BASE_GRAVITY_MIGRATION_MS = Date.parse(BASE_GRAVITY_MIGRATION_ISO);
 
 export const GRAVITY_CONTRACTS = {
+  BASE_GRAVITY: "0x06e4f92d6284d12848ff4fa2e9394236bdf2ec12",
+  BASE_COMO: "0x15dce03f0e2e8bdb6f3b0e737cf7c38f7fea7f5b",
   ABSTRACT_GRAVITY: "0xf1a787da84af2a6e8227ad87112a21181b7b9b39",
   ABSTRACT_COMO: "0xd0ee3ba23a384a8eefd43f33a957ded60ed12706",
   POLYGON_GOVERNOR_TRIPLES: "0xc3e5ad11ae2f00c740e74b81f134426a3331d950",
@@ -80,15 +84,17 @@ export function getArtistIdFromComoTokenId(
 export function getGravityChainAt(dateIso: string | Date): GravityChain {
   const ms =
     dateIso instanceof Date ? dateIso.getTime() : Date.parse(dateIso);
-  if (Number.isNaN(ms)) return "abstract";
-  return ms < ABSTRACT_GRAVITY_MIGRATION_MS ? "polygon" : "abstract";
+  if (Number.isNaN(ms)) return "base";
+  if (ms < ABSTRACT_GRAVITY_MIGRATION_MS) return "polygon";
+  if (ms < BASE_GRAVITY_MIGRATION_MS) return "abstract";
+  return "base";
 }
 
 /**
- * Resolves the exact on-chain poll ID for a COSMO poll across Polygon and Abstract.
+ * Resolves the exact on-chain poll ID for a COSMO poll across Polygon, Abstract, and Base.
  *
  * Matches verified Modhaus / Apollo historical ID rules:
- * - Abstract: on-chain pollId always equals COSMO `pollCosmoId`.
+ * - Abstract & Base: on-chain pollId always equals COSMO `pollCosmoId`.
  * - Polygon Gravity #2 ("Our First Grand Gravity"): on-chain pollIds sit 1 behind COSMO pollIds.
  * - Polygon Gravities <= #11: COSMO reused `pollCosmoId` directly on-chain.
  * - Polygon Gravities > #11: uses `pollIdOnChain`.
@@ -99,7 +105,7 @@ export function resolveOnChainPollId(input: {
   pollCosmoId: number;
   pollIdOnChain: number;
 }): number {
-  if (input.chain === "abstract") {
+  if (input.chain === "abstract" || input.chain === "base") {
     return input.pollCosmoId;
   }
   if (input.gravityCosmoId === 2) {

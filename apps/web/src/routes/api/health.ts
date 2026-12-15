@@ -47,20 +47,22 @@ export const Route = createFileRoute("/api/health")({
           .catch(() => [{ count: 0 }]);
         const chains = await db.select().from(syncState);
         const now = new Date();
-        const absChain = chains.find((c) => c.chain === "abstract");
-        const absTsMs = absChain?.lastIndexedTimestamp
-          ? Date.parse(absChain.lastIndexedTimestamp)
+        const activeChain =
+          chains.find((c) => c.chain === "base") ??
+          chains.find((c) => c.chain === "abstract");
+        const activeTsMs = activeChain?.lastIndexedTimestamp
+          ? Date.parse(activeChain.lastIndexedTimestamp)
           : NaN;
-        const abstractLagMinutes = Number.isNaN(absTsMs)
+        const activeLagMinutes = Number.isNaN(activeTsMs)
           ? null
-          : Math.max(0, Math.round((now.getTime() - absTsMs) / 60_000));
-        const absUpdatedMs = absChain?.updatedAt
-          ? Date.parse(absChain.updatedAt)
+          : Math.max(0, Math.round((now.getTime() - activeTsMs) / 60_000));
+        const activeUpdatedMs = activeChain?.updatedAt
+          ? Date.parse(activeChain.updatedAt)
           : NaN;
-        const abstractSyncStalled =
-          !Number.isNaN(absUpdatedMs) &&
-          now.getTime() - absUpdatedMs >= 15 * 60_000 &&
-          (abstractLagMinutes ?? 0) >= 15;
+        const activeSyncStalled =
+          !Number.isNaN(activeUpdatedMs) &&
+          now.getTime() - activeUpdatedMs >= 15 * 60_000 &&
+          (activeLagMinutes ?? 0) >= 15;
 
         return Response.json({
           status: "ok",
@@ -68,11 +70,20 @@ export const Route = createFileRoute("/api/health")({
           domain: "objektstats.com",
           timestamp: now.toISOString(),
           liveSync: {
+            chain: activeChain?.chain ?? "base",
             cronSchedule: "* * * * *",
             maxTokensPerTick: Number(env.SYNC_MAX_TOKENS || "400"),
             liveMintsDedupeTracked: Number(liveDedupeRow?.count ?? 0),
-            abstractLagMinutes,
-            abstractSyncStalled,
+            lagMinutes: activeLagMinutes,
+            syncStalled: activeSyncStalled,
+            baseLagMinutes:
+              activeChain?.chain === "base" ? activeLagMinutes : null,
+            baseSyncStalled:
+              activeChain?.chain === "base" ? activeSyncStalled : false,
+            abstractLagMinutes:
+              activeChain?.chain === "abstract" ? activeLagMinutes : null,
+            abstractSyncStalled:
+              activeChain?.chain === "abstract" ? activeSyncStalled : false,
           },
           counts: {
             artists: Number(artistRow?.count ?? 0),

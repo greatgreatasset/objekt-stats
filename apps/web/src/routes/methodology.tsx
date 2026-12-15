@@ -19,25 +19,31 @@ function MethodologyPage() {
 
       <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6">
         <h2 className="text-lg font-semibold text-white">
-          1. Two-Chain History: Polygon → Abstract
+          1. Three-Chain History: Polygon → Abstract → Base
         </h2>
         <p className="text-sm leading-relaxed text-zinc-300">
-          Modhaus launched COSMO on <strong>Polygon</strong> in May 2022 and
-          migrated to <strong>Abstract</strong> (Ethereum L2, Chain ID 2741) on{" "}
-          <span className="font-mono text-zinc-100">April 18, 2025</span>.
+          Modhaus launched COSMO on <strong>Polygon</strong> in May 2022,
+          migrated to <strong>Abstract</strong> (Chain ID 2741) on{" "}
+          <span className="font-mono text-zinc-100">April 18, 2025</span>, and
+          migrated to <strong>Base</strong> (Chain ID 8453, contract{" "}
+          <code className="text-zinc-200">0xfff1…f56c</code>) on{" "}
+          <span className="font-mono text-zinc-100">December 7, 2026</span>.
         </p>
         <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
           <li>
-            <strong>No Spin Undercounting:</strong> Objekts spun on Polygon were
-            never re-minted during the Abstract migration. Indexing original
-            Polygon mints (and cross-checking <code className="text-zinc-200">objektNo</code>{" "}
-            max serials) prevents undercounting pre-April 2025 demand.
+            <strong>No Spin Undercounting &amp; Zero Re-Mint Double-Counting:</strong>{" "}
+            Historical Polygon mints preserve pre-Abstract spun cards, Abstract
+            captures April 2025–December 7, 2026 native activity, and Base live
+            indexing starts at block{" "}
+            <span className="font-mono text-zinc-200">67,373,256</span>{" "}
+            (immediately after Modhaus&apos;s bulk migration re-mint) so migrated
+            cards are never double-counted.
           </li>
           <li>
-            <strong>True Sale Timestamps:</strong> Historical round windows
-            come directly from Polygon block timestamps, seamlessly joined with
-            live Abstract mints from block{" "}
-            <span className="font-mono text-zinc-200">6,363,806</span> onward.
+            <strong>True Sale Timestamps &amp; Live 1-Minute Sync:</strong>{" "}
+            Historical round windows come directly from original chain block
+            timestamps, joined seamlessly with live Base mints, Spins, P2P
+            trades, seasonal cutoffs, and Gravity votes every minute.
           </li>
         </ul>
       </section>
@@ -54,6 +60,13 @@ function MethodologyPage() {
             <strong>Member-Selectable Drops (Included by Default):</strong>{" "}
             Public digital releases where buyers choose a specific member — the
             cleanest signal of relative demand.
+          </li>
+          <li>
+            <strong>Solo-Member Shop Drops (Tracked, Excluded from Rank Trends):</strong>{" "}
+            Single-member releases (such as birthday, debut anniversary, or solo
+            series drops) track full combined mints, deduplicated unique buyers,
+            and per-card splits under <code className="text-zinc-200">/rounds</code>{" "}
+            without inflating cross-member popularity averages.
           </li>
           <li>
             <strong>Random Packs (Tracked, Excluded from Rank Trends):</strong>{" "}

@@ -1,5 +1,6 @@
 import { and, eq, inArray, lt } from "drizzle-orm";
 import {
+  apolloCollectionCache,
   apolloDropMetadata,
   collections,
   processedLiveSpins,
@@ -10,6 +11,7 @@ import {
 } from "@objekt-stats/db";
 import {
   classifySpinOutputClass,
+  isDifferentMemberSoloEvent,
   makeApolloDropKey,
   shortenAddress,
   toApolloSlug,
@@ -140,6 +142,7 @@ export async function enrichMissingApolloDropsLive(
   rawD1: D1Database,
   colDeltas: Iterable<{ meta: LiveParsedMeta }>,
   maxFetch = 5,
+  artistMemberNamesByArtist?: ReadonlyMap<string, readonly string[]>,
 ): Promise<Map<string, ApolloDropProvenance>> {
   const apolloDropMap = new Map<string, ApolloDropProvenance>();
   try {
@@ -181,6 +184,16 @@ export async function enrichMissingApolloDropsLive(
     onOffline: "online" | "offline";
   }> = [];
   const seenKeys = new Set<string>();
+  const collisionCandidates: Array<{
+    apolloSlug: string;
+    dropKey: string;
+    artistId: string;
+    season: string;
+    collectionNo: string;
+    objektClass: string;
+    onOffline: "online" | "offline";
+  }> = [];
+  const seenCollisionSlugs = new Set<string>();
 
   for (const { meta } of colDeltas) {
     if (meta.artistId !== "triples" && meta.artistId !== "artms") continue;
@@ -196,14 +209,41 @@ export async function enrichMissingApolloDropsLive(
       meta.season,
       meta.collectionNo,
     );
-    if (apolloDropMap.has(dropKey) || seenKeys.has(dropKey)) continue;
-    seenKeys.add(dropKey);
     const apolloSlug = toApolloSlug(
       meta.season,
       meta.rawMember,
       meta.collectionNo,
     );
     if (!apolloSlug) continue;
+
+    const existingDrop = apolloDropMap.get(dropKey);
+    if (existingDrop) {
+      const artistMembers = artistMemberNamesByArtist?.get(meta.artistId) ?? [];
+      if (
+        artistMembers.length > 0 &&
+        !seenCollisionSlugs.has(apolloSlug) &&
+        isDifferentMemberSoloEvent({
+          rawMember: meta.rawMember,
+          eventSlug: existingDrop.eventSlug,
+          eventName: existingDrop.eventName,
+          artistMemberNames: artistMembers,
+        })
+      ) {
+        seenCollisionSlugs.add(apolloSlug);
+        collisionCandidates.push({
+          apolloSlug,
+          dropKey,
+          artistId: meta.artistId,
+          season: meta.season,
+          collectionNo: meta.collectionNo,
+          objektClass: meta.objektClass,
+          onOffline: meta.onOffline,
+        });
+      }
+      continue;
+    }
+    if (seenKeys.has(dropKey)) continue;
+    seenKeys.add(dropKey);
     missingTargets.push({
       apolloSlug,
       dropKey,
@@ -213,6 +253,24 @@ export async function enrichMissingApolloDropsLive(
       objektClass: meta.objektClass,
       onOffline: meta.onOffline,
     });
+  }
+
+  if (collisionCandidates.length > 0) {
+    const cachedSlugs = new Set<string>();
+    const candSlugs = collisionCandidates.map((c) => c.apolloSlug);
+    for (let i = 0; i < candSlugs.length; i += 80) {
+      const rows = await db
+        .select({ apolloSlug: apolloCollectionCache.apolloSlug })
+        .from(apolloCollectionCache)
+        .where(inArray(apolloCollectionCache.apolloSlug, candSlugs.slice(i, i + 80)))
+        .catch(() => []);
+      for (const r of rows) cachedSlugs.add(r.apolloSlug);
+    }
+    for (const c of collisionCandidates) {
+      if (!cachedSlugs.has(c.apolloSlug)) {
+        missingTargets.push(c);
+      }
+    }
   }
 
   if (missingTargets.length > 0 && maxFetch > 0) {
@@ -242,6 +300,7 @@ export async function processLiveSpinsAndPairMints(
   db: AppDatabase,
   rawD1: D1Database,
   options: {
+    chain?: "base" | "abstract";
     spinLogs: readonly LiveSpinLog[];
     resolvedMints: readonly LiveResolvedMint[];
     txWalletMintCounts: ReadonlyMap<string, number>;
@@ -256,6 +315,7 @@ export async function processLiveSpinsAndPairMints(
   pairedSpinRewardTokenIds: Set<number>;
 }> {
   const {
+    chain = "base",
     spinLogs,
     resolvedMints,
     txWalletMintCounts,
@@ -571,7 +631,7 @@ export async function processLiveSpinsAndPairMints(
       const insertNotable = rawD1.prepare(
         `INSERT OR REPLACE INTO recent_notable_spins
           (spin_key, artist_id, chain, spun_at, wallet_short, input_token_id, input_collection_id, input_member_name, input_class, input_season, input_collection_no, input_image_url, input_supply, outcome_kind, output_token_id, output_collection_id, output_member_name, output_class, output_season, output_collection_no, output_image_url, delay_seconds)
-         VALUES (?, ?, 'abstract', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
 
       for (const m of candidateMints) {
@@ -642,6 +702,7 @@ export async function processLiveSpinsAndPairMints(
             insertNotable.bind(
               `${matched.txHash}:${matched.logIndex}`,
               artistId,
+              chain,
               matched.spunAt,
               shortenAddress(matched.wallet),
               matched.tokenId,

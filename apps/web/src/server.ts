@@ -14,7 +14,7 @@ export default {
           console.log(
             JSON.stringify({
               level: "info",
-              event: "abstract_live_sync",
+              event: "base_live_sync",
               ...summary,
             }),
           );
@@ -23,7 +23,7 @@ export default {
           console.error(
             JSON.stringify({
               level: "error",
-              event: "abstract_live_sync_failed",
+              event: "base_live_sync_failed",
               error: err instanceof Error ? err.message : String(err),
             }),
           );

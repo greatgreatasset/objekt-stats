@@ -6,8 +6,12 @@
  * post-migration mints and live updates come from Abstract Mainnet (Chain ID 2741).
  */
 
+export const BASE_CHAIN_ID = 8453;
 export const ABSTRACT_CHAIN_ID = 2741;
 export const POLYGON_CHAIN_ID = 137;
+
+export const BASE_MIGRATION_ISO = "2026-12-07T17:37:06.000Z";
+export const BASE_START_BLOCK = 67_373_256;
 
 export const ABSTRACT_MIGRATION_ISO = "2025-04-18T11:24:00Z";
 export const ABSTRACT_START_BLOCK = 6_363_806;
@@ -16,6 +20,14 @@ export const ABSTRACT_FIRST_NATIVE_TOKEN_ID = 9_419_276;
 export const POLYGON_START_BLOCK = 29_388_703; // Exact tripleS Polygon Objekt genesis block (2022)
 export const POLYGON_ARTMS_START_BLOCK = 44_048_396; // Exact ARTMS Polygon Objekt genesis block (2023)
 export const POLYGON_END_BLOCK = 71_000_000; // Safely past April 18, 2025 Abstract migration
+
+export const BASE_ADDRESSES = {
+  NULL: "0x0000000000000000000000000000000000000000",
+  OBJEKT: "0xfff1b07ea8439d571c35dd36e942c66e3f63f56c",
+  COMO: "0x15dce03f0e2e8bdb6f3b0e737cf7c38f7fea7f5b",
+  GRAVITY: "0x06e4f92d6284d12848ff4fa2e9394236bdf2ec12",
+  SPIN: "0xd3d5f29881ad87bb10c1100e2c709c9596de345f",
+} as const;
 
 export const ABSTRACT_ADDRESSES = {
   NULL: "0x0000000000000000000000000000000000000000",
@@ -36,6 +48,11 @@ export const POLYGON_ADDRESSES = {
 
 export const DEFAULT_ENDPOINTS = {
   cosmoApi: "https://api.cosmo.fans",
+  baseRpc: process.env.BASE_RPC_URL ?? "https://base-rpc.publicnode.com",
+  baseFallbackRpcs: [
+    "https://base-rpc.publicnode.com",
+    "https://base.gateway.tenderly.co",
+  ] as readonly string[],
   abstractRpc: process.env.ABSTRACT_RPC_URL ?? "https://api.mainnet.abs.xyz",
   polygonRpc:
     process.env.POLYGON_RPC_URL ?? "https://polygon.gateway.tenderly.co",

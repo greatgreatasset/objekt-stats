@@ -168,7 +168,10 @@ export async function refreshDropScheduleIfStale(
 }
 
 function isPaidShopRound(r: RoundLinkCandidate): boolean {
-  return r.includeInPopularity && r.saleMechanic !== "reward";
+  return (
+    (r.includeInPopularity || r.saleMechanic === "solo_select") &&
+    r.saleMechanic !== "reward"
+  );
 }
 
 function sortRoundMatches(a: RoundLinkCandidate, b: RoundLinkCandidate): number {

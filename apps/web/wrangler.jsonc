@@ -15,6 +15,7 @@
     ]
   },
   "vars": {
+    "BASE_RPC_URL": "https://base-rpc.publicnode.com",
     "ABSTRACT_RPC_URL": "https://api.mainnet.abs.xyz",
     "SYNC_MAX_TOKENS": "400"
   },

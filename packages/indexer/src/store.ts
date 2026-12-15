@@ -5,7 +5,7 @@ import type { NormalizedTokenMetadata } from "./cosmo-metadata.js";
 
 export interface RawMintRow {
   tokenId: number;
-  chain: "polygon" | "abstract";
+  chain: "polygon" | "abstract" | "base";
   blockNumber: number;
   mintedAt: string; // ISO UTC
   minter: string;
@@ -16,7 +16,7 @@ export interface RawSpinRow {
   txHash: string;
   logIndex: number;
   tokenId: number;
-  chain: "polygon" | "abstract";
+  chain: "polygon" | "abstract" | "base";
   blockNumber: number;
   spunAt: string;
 }
@@ -25,7 +25,7 @@ export interface RawTransferRow {
   txHash: string;
   logIndex: number;
   tokenId: number;
-  chain: "polygon" | "abstract";
+  chain: "polygon" | "abstract" | "base";
   blockNumber: number;
   transferredAt: string; // ISO UTC
   fromAddr: string;
@@ -270,7 +270,7 @@ export class IndexerStore {
   }
 
   recordSyncedRange(
-    chain: "polygon" | "abstract",
+    chain: "polygon" | "abstract" | "base",
     kind: "mints" | "transfers",
     fromBlock: number,
     toBlock: number,
@@ -285,7 +285,7 @@ export class IndexerStore {
   }
 
   getMergedSyncedRanges(
-    chain: "polygon" | "abstract",
+    chain: "polygon" | "abstract" | "base",
     kind: "mints" | "transfers",
   ): BlockRange[] {
     const rows = this.db
@@ -310,7 +310,7 @@ export class IndexerStore {
   }
 
   getMissingRanges(
-    chain: "polygon" | "abstract",
+    chain: "polygon" | "abstract" | "base",
     kind: "mints" | "transfers",
     targetFrom: number,
     targetTo: number,
@@ -340,7 +340,7 @@ export class IndexerStore {
   }
 
   compactSyncedRanges(
-    chain: "polygon" | "abstract",
+    chain: "polygon" | "abstract" | "base",
     kind: "mints" | "transfers",
   ): BlockRange[] {
     const merged = this.getMergedSyncedRanges(chain, kind);
@@ -404,7 +404,7 @@ export class IndexerStore {
   }
 
   insertMintsSpinsAndRange(
-    chain: "polygon" | "abstract",
+    chain: "polygon" | "abstract" | "base",
     fromBlock: number,
     toBlock: number,
     mints: RawMintRow[],
@@ -454,7 +454,7 @@ export class IndexerStore {
   }
 
   insertTransfersAndRange(
-    chain: "polygon" | "abstract",
+    chain: "polygon" | "abstract" | "base",
     fromBlock: number,
     toBlock: number,
     transfers: RawTransferRow[],
@@ -553,7 +553,7 @@ export class IndexerStore {
       tx_hash: string;
       log_index: number;
       token_id: number;
-      chain: "polygon" | "abstract";
+      chain: "polygon" | "abstract" | "base";
       block_number: number;
       transferred_at: string;
       from_addr: string;
@@ -693,7 +693,7 @@ export class IndexerStore {
   getUnresolvedTokenIds(
     limit: number,
     order: "newest" | "oldest" = "newest",
-    chainFilter?: "polygon" | "abstract",
+    chainFilter?: "polygon" | "abstract" | "base",
     cursorTokenId?: number,
   ): number[] {
     const dir = order === "newest" ? "DESC" : "ASC";
@@ -725,7 +725,7 @@ export class IndexerStore {
     return rows.map((r) => r.token_id);
   }
 
-  countUnresolvedMints(chainFilter?: "polygon" | "abstract"): number {
+  countUnresolvedMints(chainFilter?: "polygon" | "abstract" | "base"): number {
     const chainClause = chainFilter ? "AND rm.chain = ?" : "";
     const sql = `
       SELECT COUNT(*) AS c

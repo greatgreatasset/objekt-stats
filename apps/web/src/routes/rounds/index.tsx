@@ -16,7 +16,15 @@ function RoundsPage() {
   const data = Route.useLoaderData();
   const { artist } = Route.useSearch();
   const [filter, setFilter] = useState<
-    "popularity" | "all" | "First" | "Double" | "random" | "physical" | "reward" | "subscription"
+    | "popularity"
+    | "solo"
+    | "all"
+    | "First"
+    | "Double"
+    | "random"
+    | "physical"
+    | "reward"
+    | "subscription"
   >("popularity");
   const [seasonFilter, setSeasonFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -36,6 +44,7 @@ function RoundsPage() {
     return data.rounds
       .filter((r) => {
         if (filter === "popularity" && !r.includeInPopularity) return false;
+        if (filter === "solo" && r.participatingMembers !== 1) return false;
         if (filter === "First" && r.objektClass !== "First") return false;
         if (filter === "Double" && r.objektClass !== "Double") return false;
         if (
@@ -78,8 +87,8 @@ function RoundsPage() {
           {artistName} <span className="font-normal text-zinc-400">Sale Rounds</span>
         </h1>
         <p className="text-sm text-zinc-400">
-          Defaults to Paid Public Sales (member-selectable shop drops). Switch
-          filters to inspect SCO grid rewards, Welcome drops, or Physical QR scans.
+          Defaults to multi-member Paid Public Sales. Switch filters to inspect
+          Solo Drops, Random Packs, SCO grid rewards, Pass+, or Physical QR scans.
         </p>
       </header>
 
@@ -134,6 +143,10 @@ function RoundsPage() {
               [
                 "popularity",
                 `Member-Select Paid (${data.rounds.filter((r) => r.includeInPopularity).length})`,
+              ],
+              [
+                "solo",
+                `Solo Drops (${data.rounds.filter((r) => r.participatingMembers === 1).length})`,
               ],
               ["all", `All Releases (${data.rounds.length})`],
               ["First", "First (FCO)"],

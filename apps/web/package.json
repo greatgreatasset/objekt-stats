@@ -10,7 +10,7 @@
     "deploy": "npm run build && wrangler deploy",
     "cf-typegen": "wrangler types",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test src/lib/server/base-wallet.test.ts",
+    "test": "node --import tsx --test src/lib/server/base-wallet.test.ts src/lib/server/live-sync.test.ts",
     "db:migrate:local": "wrangler d1 migrations apply objekt-stats-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply objekt-stats-db --remote",
     "db:seed:local": "wrangler d1 execute objekt-stats-db --local --file=../../packages/db/generated/seed-curation.sql",

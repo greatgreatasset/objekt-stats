@@ -385,20 +385,22 @@ export const getArtistOverview = createServerFn({ method: "GET" })
       });
 
     const syncRows = await db.select().from(syncState);
-    const absSyncRow = syncRows.find((s) => s.chain === "abstract");
-    const absSyncMs = absSyncRow?.lastIndexedTimestamp
-      ? Date.parse(absSyncRow.lastIndexedTimestamp)
+    const activeSyncRow =
+      syncRows.find((s) => s.chain === "base") ??
+      syncRows.find((s) => s.chain === "abstract");
+    const activeSyncMs = activeSyncRow?.lastIndexedTimestamp
+      ? Date.parse(activeSyncRow.lastIndexedTimestamp)
       : NaN;
     const nowMs = Date.now();
-    const abstractLagMinutes = Number.isNaN(absSyncMs)
+    const abstractLagMinutes = Number.isNaN(activeSyncMs)
       ? null
-      : Math.max(0, Math.round((nowMs - absSyncMs) / 60_000));
-    const absUpdatedMs = absSyncRow?.updatedAt
-      ? Date.parse(absSyncRow.updatedAt)
+      : Math.max(0, Math.round((nowMs - activeSyncMs) / 60_000));
+    const activeUpdatedMs = activeSyncRow?.updatedAt
+      ? Date.parse(activeSyncRow.updatedAt)
       : NaN;
     const abstractSyncStalled =
-      !Number.isNaN(absUpdatedMs) &&
-      nowMs - absUpdatedMs >= 15 * 60_000 &&
+      !Number.isNaN(activeUpdatedMs) &&
+      nowMs - activeUpdatedMs >= 15 * 60_000 &&
       (abstractLagMinutes ?? 0) >= 15;
 
     const [roundTotals] = await db
@@ -448,7 +450,7 @@ export const getArtistOverview = createServerFn({ method: "GET" })
                    WHEN adm.provenance_class = 'shop_paid' THEN 'member_select'
                    ELSE 'reward'
                  END
-               ) IN ('member_select', 'unit_select', 'unit_random', 'random_pack')
+               ) IN ('member_select', 'unit_select', 'solo_select', 'unit_random', 'random_pack')
              THEN c.total_mints ELSE 0 END), 0) AS paid_mints,
            COALESCE(SUM(CASE
              WHEN c.on_offline = 'online'
@@ -460,7 +462,7 @@ export const getArtistOverview = createServerFn({ method: "GET" })
                    WHEN adm.provenance_class = 'shop_paid' THEN 'member_select'
                    ELSE 'reward'
                  END
-               ) IN ('member_select', 'unit_select', 'unit_random', 'random_pack')
+               ) IN ('member_select', 'unit_select', 'solo_select', 'unit_random', 'random_pack')
              THEN c.spun_count ELSE 0 END), 0) AS paid_spun
          FROM collections c
          LEFT JOIN sale_round_collections src ON src.collection_slug = c.slug
@@ -838,25 +840,25 @@ export const getRoundDetail = createServerFn({ method: "GET" })
       });
     }
 
-    const [abstractSyncRow] = await db
-      .select()
-      .from(syncState)
-      .where(eq(syncState.chain, "abstract"))
-      .limit(1);
-    const absSyncMs = abstractSyncRow?.lastIndexedTimestamp
-      ? Date.parse(abstractSyncRow.lastIndexedTimestamp)
+    const syncRows = await db.select().from(syncState);
+    const activeSyncRow =
+      syncRows.find((s) => s.chain === "base") ??
+      syncRows.find((s) => s.chain === "abstract");
+    const activeSyncMs = activeSyncRow?.lastIndexedTimestamp
+      ? Date.parse(activeSyncRow.lastIndexedTimestamp)
       : NaN;
-    const abstractLagMinutes = Number.isNaN(absSyncMs)
+    const activeLagMinutes = Number.isNaN(activeSyncMs)
       ? null
-      : Math.max(0, Math.round((Date.now() - absSyncMs) / 60_000));
+      : Math.max(0, Math.round((Date.now() - activeSyncMs) / 60_000));
 
     return {
       round,
-      abstractSync: abstractSyncRow
+      abstractSync: activeSyncRow
         ? {
-            lastIndexedBlock: abstractSyncRow.lastIndexedBlock,
-            lastIndexedTimestamp: abstractSyncRow.lastIndexedTimestamp,
-            lagMinutes: abstractLagMinutes,
+            chain: activeSyncRow.chain,
+            lastIndexedBlock: activeSyncRow.lastIndexedBlock,
+            lastIndexedTimestamp: activeSyncRow.lastIndexedTimestamp,
+            lagMinutes: activeLagMinutes,
           }
         : null,
       apolloSupply: {

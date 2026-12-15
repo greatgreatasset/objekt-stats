@@ -8,11 +8,13 @@ import {
   aggregateTradesAndEmitSql,
   inferAutoRoundGroup,
 } from "./aggregate.js";
+import { emitBaseBackfillSql } from "./base-d1-backfill.js";
 import {
   getAbstractHeadBlock,
   syncAbstractLogs,
   turboSyncAbstractLogs,
 } from "./chains/abstract.js";
+import { getBaseHeadBlock, turboSyncBaseLogs } from "./chains/base.js";
 import {
   syncPolygonArchive,
   turboSyncPolygonArchive,
@@ -20,12 +22,13 @@ import {
 } from "./chains/polygon.js";
 import {
   ABSTRACT_START_BLOCK,
+  BASE_START_BLOCK,
   POLYGON_END_BLOCK,
   POLYGON_START_BLOCK,
 } from "./constants.js";
 import {
+  Http2CosmoPool,
   fetchCosmoTokenMetadata,
-  fetchCosmoTokenMetadataFast,
   type NormalizedTokenMetadata,
 } from "./cosmo-metadata.js";
 import { aggregateLeaderboardCutoffsAndEmitSql } from "./leaderboard-cutoffs.js";
@@ -166,7 +169,7 @@ async function turboResolveMetadata(
     maxConc: number;
     minConc: number;
     order: "newest" | "oldest";
-    chain?: "polygon" | "abstract";
+    chain?: "polygon" | "abstract" | "base";
   },
 ) {
   let targetConc = options.startConc;
@@ -180,9 +183,11 @@ async function turboResolveMetadata(
     `Turbo AIMD metadata resolver starting: remaining=${initialRemaining.toLocaleString()}, limit=${options.limit.toLocaleString()}, startConc=${targetConc}, maxConc=${options.maxConc}, order=${options.order}${options.chain ? `, chain=${options.chain}` : ""}`,
   );
 
+  const h2Pool = new Http2CosmoPool(8);
   let cursorTokenId: number | undefined = undefined;
   let wrappedOnce = false;
 
+  try {
   while (totalResolved + totalMissing < options.limit) {
     const remainingBudget = options.limit - (totalResolved + totalMissing);
     let pending = store.getUnresolvedTokenIds(
@@ -257,7 +262,8 @@ async function turboResolveMetadata(
         while (inFlight < targetConc && qHead < queue.length) {
           const item = queue[qHead++]!;
           inFlight++;
-          fetchCosmoTokenMetadataFast(item.tokenId)
+          h2Pool
+            .fetchToken(item.tokenId)
             .then((res) => {
               windowDone++;
               if (res.kind === "ok") {
@@ -322,6 +328,9 @@ async function turboResolveMetadata(
     console.log(
       `✓ Batch complete: +${batchOk.toLocaleString()} ok, +${batchMissing} 404, ${batchRetry} retries in ${batchSec}s (conc=${targetConc})`,
     );
+  }
+  } finally {
+    h2Pool.close();
   }
 
   const totalSec = ((Date.now() - startedAll) / 1000).toFixed(1);
@@ -456,6 +465,24 @@ async function main() {
   const dbPath = args.get("db")
     ? resolve(rootDir, args.get("db")!)
     : resolve(rootDir, "data/raw/indexer.sqlite");
+
+  if (command === "emit-base-d1") {
+    const outDir = resolve(
+      rootDir,
+      args.get("out-dir") ?? "packages/db/generated/base-backfill",
+    );
+    const legacyDb = resolve(
+      rootDir,
+      args.get("legacy-db") ?? "data/raw/indexer.sqlite",
+    );
+    await emitBaseBackfillSql({
+      baseDbPath: dbPath,
+      legacyDbPath: legacyDb,
+      dataRoot: resolve(rootDir, "data"),
+      outDir,
+    });
+    return;
+  }
 
   if (command === "aggregate-trades") {
     const roDb = new DatabaseSync(dbPath, { readOnly: true });
@@ -635,6 +662,51 @@ async function main() {
       return;
     }
 
+    if (command === "turbo-sync-base") {
+      const rpcUrl = args.get("rpc");
+      const head = await getBaseHeadBlock(rpcUrl);
+      const fromBlock = Number(args.get("from") ?? String(BASE_START_BLOCK));
+      const toBlock = Number(args.get("to") ?? String(head));
+      const chunkSize = Number(args.get("chunk") ?? "30000");
+      const parallelism = Number(args.get("parallel") ?? "6");
+      const includeSpins = args.get("spins") !== "false";
+      const direction =
+        args.get("direction") === "newest-first" ? "newest-first" : "oldest-first";
+
+      console.log(
+        `Turbo Base log sync: ${fromBlock.toLocaleString()} → ${toBlock.toLocaleString()} (head=${head.toLocaleString()}, parallel=${parallelism}, chunk=${chunkSize.toLocaleString()}, spins=${includeSpins}, dir=${direction})`,
+      );
+      const res = await turboSyncBaseLogs(store, {
+        fromBlock,
+        toBlock,
+        chunkSize,
+        parallelism,
+        includeSpins,
+        rpcUrl,
+        direction,
+        onProgress: ({
+          doneChunks,
+          totalChunks,
+          blocksSynced,
+          totalBlocks,
+          mintsAdded,
+          spinsAdded,
+          blocksPerSec,
+        }) => {
+          const pct = ((blocksSynced / Math.max(1, totalBlocks)) * 100).toFixed(1);
+          const etaSec =
+            blocksPerSec > 0
+              ? Math.round((totalBlocks - blocksSynced) / blocksPerSec)
+              : 0;
+          console.log(
+            `  [base] ${pct}% (${doneChunks}/${totalChunks}) | ${blocksPerSec.toLocaleString()} blk/s | +${mintsAdded.toLocaleString()} mints, +${spinsAdded.toLocaleString()} spins | ETA ${etaSec}s`,
+          );
+        },
+      });
+      console.log("✓ Turbo Base log sync complete:", res);
+      return;
+    }
+
     if (command === "turbo-sync-abstract") {
       const head = await getAbstractHeadBlock();
       const fromBlock = Number(args.get("from") ?? String(ABSTRACT_START_BLOCK));
@@ -762,7 +834,9 @@ async function main() {
         minConc: Number(args.get("min-conc") ?? "40"),
         order: args.get("order") === "oldest" ? "oldest" : "newest",
         chain:
-          chainArg === "polygon" || chainArg === "abstract" ? chainArg : undefined,
+          chainArg === "polygon" || chainArg === "abstract" || chainArg === "base"
+            ? chainArg
+            : undefined,
       });
       return;
     }

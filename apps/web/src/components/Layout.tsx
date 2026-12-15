@@ -155,7 +155,7 @@ export function Layout({ children }: { children: ReactNode }) {
             affiliated with MODHAUS.
           </p>
           <div className="flex items-center gap-4 font-mono">
-            <span>Polygon + Abstract</span>
+            <span>Polygon · Abstract · Base</span>
             <Link
               to="/methodology"
               className="text-zinc-400 hover:text-zinc-200 transition-colors"

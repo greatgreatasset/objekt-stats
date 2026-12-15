@@ -1,3 +1,4 @@
+import http2 from "node:http2";
 import { z } from "zod";
 import {
   DEFAULT_ENDPOINTS,
@@ -172,6 +173,7 @@ export async function fetchCosmoTokenMetadataFast(
         "user-agent": "objektstats.com (github.com/greatgreatasset/objekt-stats)",
         accept: "application/json",
       },
+      signal: AbortSignal.timeout(10_000),
     });
     if (res.status === 404) {
       await res.body?.cancel();
@@ -194,5 +196,128 @@ export async function fetchCosmoTokenMetadataFast(
       status: 0,
       message: (err as Error).message || "network error",
     };
+  }
+}
+
+/**
+ * Persistent HTTP/2 multiplexed connection pool for COSMO v3 metadata.
+ * Multiplexes hundreds of concurrent streams over just a handful of TLS
+ * connections, avoiding TCP SYN throttling while sustaining 300-500+ req/s.
+ */
+export class Http2CosmoPool {
+  private readonly origin: string;
+  private readonly sessions: Array<http2.ClientHttp2Session | null>;
+  private rr = 0;
+
+  constructor(sessionCount = 6, baseUrl = DEFAULT_ENDPOINTS.cosmoApi) {
+    this.origin = baseUrl.replace(/\/+$/, "");
+    this.sessions = Array.from({ length: Math.max(1, sessionCount) }, () => null);
+  }
+
+  private getSession(): http2.ClientHttp2Session {
+    const idx = this.rr++ % this.sessions.length;
+    let s = this.sessions[idx];
+    if (!s || s.closed || s.destroyed) {
+      s = http2.connect(this.origin);
+      s.on("error", () => {
+        if (this.sessions[idx] === s) this.sessions[idx] = null;
+      });
+      s.on("goaway", () => {
+        if (this.sessions[idx] === s) this.sessions[idx] = null;
+      });
+      s.on("close", () => {
+        if (this.sessions[idx] === s) this.sessions[idx] = null;
+      });
+      this.sessions[idx] = s;
+    }
+    return s;
+  }
+
+  fetchToken(tokenId: number, timeoutMs = 12_000): Promise<FastMetadataResult> {
+    return new Promise<FastMetadataResult>((resolve) => {
+      let settled = false;
+      const done = (res: FastMetadataResult) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+
+      let session: http2.ClientHttp2Session;
+      try {
+        session = this.getSession();
+      } catch (err) {
+        done({
+          kind: "retry",
+          status: 0,
+          message: (err as Error).message || "connect error",
+        });
+        return;
+      }
+
+      let req: http2.ClientHttp2Stream;
+      try {
+        req = session.request({
+          ":path": `/bff/v3/objekts/nft-metadata/${tokenId}`,
+          "user-agent": "objektstats.com (github.com/greatgreatasset/objekt-stats)",
+          accept: "application/json",
+        });
+      } catch (err) {
+        done({
+          kind: "retry",
+          status: 0,
+          message: (err as Error).message || "request error",
+        });
+        return;
+      }
+
+      let status = 0;
+      const chunks: Buffer[] = [];
+      req.setTimeout(timeoutMs, () => {
+        req.close(http2.constants.NGHTTP2_CANCEL);
+        done({ kind: "retry", status: 0, message: "timeout" });
+      });
+      req.on("response", (headers) => {
+        status = Number(headers[":status"] ?? 0);
+      });
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (status === 404) {
+          done({ kind: "missing" });
+          return;
+        }
+        if (status >= 200 && status < 300) {
+          try {
+            const json: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            const parsed = CosmoMetadataV3Schema.parse(json);
+            const meta = normalizeMetadataV3(tokenId, parsed);
+            done(meta ? { kind: "ok", meta } : { kind: "missing" });
+          } catch (err) {
+            if (err instanceof z.ZodError) {
+              done({ kind: "missing" });
+            } else {
+              done({ kind: "retry", status, message: "json parse error" });
+            }
+          }
+          return;
+        }
+        done({ kind: "retry", status, message: `HTTP ${status}` });
+      });
+      req.on("error", (err) => {
+        done({ kind: "retry", status: 0, message: err.message || "stream error" });
+      });
+      req.end();
+    });
+  }
+
+  close(): void {
+    for (let i = 0; i < this.sessions.length; i++) {
+      const s = this.sessions[i];
+      if (s && !s.destroyed) {
+        s.close();
+      }
+      this.sessions[i] = null;
+    }
   }
 }

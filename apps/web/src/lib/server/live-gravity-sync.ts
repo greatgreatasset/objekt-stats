@@ -53,25 +53,40 @@ export interface LiveGravitySyncSummary {
 }
 
 async function rpcCall<T>(
-  rpcUrl: string,
+  rpcUrls: string | readonly string[],
   method: string,
   params: unknown[],
 ): Promise<T> {
-  const res = await fetch(rpcUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`Gravity RPC HTTP ${res.status}`);
-  const json = (await res.json()) as {
-    result?: T;
-    error?: { message?: string };
-  };
-  if (json.error) {
-    throw new Error(`Gravity RPC error: ${json.error.message ?? "unknown"}`);
+  const urls = Array.isArray(rpcUrls) ? rpcUrls : [rpcUrls];
+  let lastError: Error | null = null;
+  for (const rpcUrl of urls) {
+    try {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        lastError = new Error(`Gravity RPC HTTP ${res.status}`);
+        continue;
+      }
+      const json = (await res.json()) as {
+        result?: T;
+        error?: { message?: string };
+      };
+      if (json.error) {
+        lastError = new Error(
+          `Gravity RPC error: ${json.error.message ?? "unknown"}`,
+        );
+        continue;
+      }
+      return json.result as T;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+    }
   }
-  return json.result as T;
+  throw lastError ?? new Error("Gravity RPC failed");
 }
 
 async function upsertApolloGravityMetadataToD1(
@@ -548,13 +563,14 @@ async function recomputeLivePollInD1(
         .prepare(
           `INSERT OR REPLACE INTO gravity_wallet_poll_totals
              (wallet, cosmo_poll_id, gravity_id, artist_id, chain, total_como, vote_count, primary_candidate_id, candidates_json, voted_for_winner, first_vote_at, last_vote_at)
-           VALUES (?, ?, ?, ?, 'abstract', ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           wt.wallet,
           cosmoPollId,
           pollRow.gravityId,
           pollRow.artistId,
+          pollRow.chain || "base",
           wt.totalComo,
           wt.voteCount,
           wt.primaryCandidateId,
@@ -597,15 +613,17 @@ async function recomputeLivePollInD1(
   return true;
 }
 
+const BASE_GRAVITY_START_BLOCK = 67_373_256;
+
 /**
  * Lightweight 1-minute live Gravity sync invoked at the tail of `runEdgeLiveSync`.
  * Uses 1 RPC call when idle and streams live `Voted` / `Revealed` / `Finalized`
- * Abstract events into D1 during active Gravities.
+ * Base Gravity events into D1 during active Gravities.
  */
 export async function runLiveGravitySync(
   db: AppDatabase,
   rawD1: D1Database,
-  abstractRpcUrl: string,
+  baseRpcUrls: string | readonly string[],
   headBlock: number,
 ): Promise<LiveGravitySyncSummary> {
   const allMembers = await db.select().from(members);
@@ -627,15 +645,15 @@ export async function runLiveGravitySync(
     await db
       .select()
       .from(syncState)
-      .where(eq(syncState.chain, "abstract_gravity"))
+      .where(eq(syncState.chain, "base_gravity"))
       .limit(1)
   )[0];
 
   const fromBlock =
     cursorRow && cursorRow.lastIndexedBlock > 0
       ? cursorRow.lastIndexedBlock + 1
-      : Math.max(6_363_806, headBlock - 600);
-  const toBlock = Math.min(headBlock, fromBlock + 4_999);
+      : Math.max(BASE_GRAVITY_START_BLOCK, headBlock - 15_000);
+  const toBlock = Math.min(headBlock, fromBlock + 14_999);
 
   if (fromBlock > toBlock) {
     return {
@@ -648,9 +666,9 @@ export async function runLiveGravitySync(
     };
   }
 
-  const logs = await rpcCall<RpcLog[]>(abstractRpcUrl, "eth_getLogs", [
+  const logs = await rpcCall<RpcLog[]>(baseRpcUrls, "eth_getLogs", [
     {
-      address: GRAVITY_CONTRACTS.ABSTRACT_GRAVITY,
+      address: GRAVITY_CONTRACTS.BASE_GRAVITY,
       fromBlock: "0x" + fromBlock.toString(16),
       toBlock: "0x" + toBlock.toString(16),
     },
@@ -681,14 +699,14 @@ export async function runLiveGravitySync(
             .prepare(
               `INSERT OR IGNORE INTO gravity_live_votes
                  (tx_hash, log_index, chain, como_token_id, on_chain_poll_id, cosmo_poll_id, block_number, voted_at, voter, como_amount, candidate_id)
-               VALUES (?, ?, 'abstract', ?, ?, ?, ?, ?, ?, ?, NULL)`,
+               VALUES (?, ?, 'base', ?, ?, ?, ?, ?, ?, ?, NULL)`,
             )
             .bind(
               l.transactionHash.toLowerCase(),
               Number(BigInt(l.logIndex)),
               dec.tokenId,
               dec.pollId,
-              dec.pollId, // Abstract on-chain pollId === cosmoPollId
+              dec.pollId, // Base & Abstract on-chain pollId === cosmoPollId
               bn,
               votedAt,
               dec.voter,
@@ -724,7 +742,7 @@ export async function runLiveGravitySync(
 
     for (const txHash of txList) {
       const tx = await rpcCall<{ input?: string } | null>(
-        abstractRpcUrl,
+        baseRpcUrls,
         "eth_getTransactionByHash",
         [txHash],
       ).catch(() => null);
@@ -778,13 +796,13 @@ export async function runLiveGravitySync(
     if (ok) pollsRecomputed++;
   }
 
-  // Advance `abstract_gravity` cursor & prune old finalized live vote buffer rows (>48h old)
+  // Advance `base_gravity` cursor & prune old finalized live vote buffer rows (>48h old)
   const pruneCutoffIso = new Date(Date.now() - 48 * 3600_000).toISOString();
   const tailStmts: D1PreparedStatement[] = [
     rawD1
       .prepare(
         `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at)
-         VALUES ('abstract_gravity', ?, ?, ?, ?)
+         VALUES ('base_gravity', ?, ?, ?, ?)
          ON CONFLICT(chain) DO UPDATE SET
            last_indexed_block = excluded.last_indexed_block,
            last_indexed_timestamp = excluded.last_indexed_timestamp,

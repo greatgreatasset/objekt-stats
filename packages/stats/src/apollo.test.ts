@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   applyApolloToRoundMeta,
   buildEnrichedRoundTitle,
+  buildSoloRoundTitle,
   classifyApolloProvenance,
+  formatCollectionNoRange,
+  isDifferentMemberSoloEvent,
   makeApolloDropKey,
   toApolloSlug,
 } from "./apollo.js";
@@ -313,5 +316,57 @@ describe("Apollo slug and provenance helpers", () => {
     });
     expect(fanclubRound.saleMechanic).toBe("dual_distribution");
     expect(fanclubRound.includeInPopularity).toBe(false);
+  });
+
+  it("formats solo round collection ranges/titles and detects member-specific collectionNo collisions", () => {
+    expect(formatCollectionNoRange(["310Z", "308Z", "309Z"])).toBe("308–310Z");
+    expect(formatCollectionNoRange(["326Z"])).toBe("326Z");
+    expect(formatCollectionNoRange(["308Z", "310Z"])).toBe("308Z, 310Z");
+
+    expect(
+      buildSoloRoundTitle({
+        memberName: "SeoAh",
+        season: "Divine02",
+        objektClass: "Double",
+        collectionNos: ["308Z", "309Z", "310Z"],
+        apolloEventName: "SeoAh My Destiny Sonyo",
+        apolloDescription: "My Destiny Sonyo Event, sold on the COSMO app shop.",
+        provenanceClass: "shop_paid",
+      }),
+    ).toBe("SeoAh My Destiny Sonyo (Divine02 308–310Z)");
+
+    const artmsMembers = ["HeeJin", "HaSeul", "Kim Lip", "JinSoul", "Choerry"];
+    expect(
+      isDifferentMemberSoloEvent({
+        rawMember: "HaSeul",
+        eventSlug: "heejin-debut-10th-anniversary",
+        eventName: "HeeJin Debut 10th Anniversary",
+        artistMemberNames: artmsMembers,
+      }),
+    ).toBe(true);
+    expect(
+      isDifferentMemberSoloEvent({
+        rawMember: "HeeJin",
+        eventSlug: "heejin-debut-10th-anniversary",
+        eventName: "HeeJin Debut 10th Anniversary",
+        artistMemberNames: artmsMembers,
+      }),
+    ).toBe(false);
+    expect(
+      isDifferentMemberSoloEvent({
+        rawMember: "HaSeul",
+        eventSlug: "kim-lip-day-2026",
+        eventName: "Kim Lip Day 2026",
+        artistMemberNames: artmsMembers,
+      }),
+    ).toBe(true);
+    expect(
+      isDifferentMemberSoloEvent({
+        rawMember: "HaSeul",
+        eventSlug: "artms-autumn-breeze",
+        eventName: "Autumn Breeze",
+        artistMemberNames: artmsMembers,
+      }),
+    ).toBe(false);
   });
 });

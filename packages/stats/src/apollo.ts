@@ -529,6 +529,122 @@ export function buildEnrichedRoundTitle(params: {
 }
 
 /**
+ * Formats one or more collection numbers cleanly for multi-card solo rounds:
+ * - ["308Z", "309Z", "310Z"] -> "308–310Z"
+ * - ["326Z"] -> "326Z"
+ * - ["308Z", "310Z"] -> "308Z, 310Z"
+ */
+export function formatCollectionNoRange(collectionNos: readonly string[]): string {
+  const unique = Array.from(
+    new Set(collectionNos.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+  ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (unique.length === 0) return "";
+  if (unique.length === 1) return unique[0]!;
+
+  const parsed = unique.map((c) => {
+    const m = /^(\d+)([A-Z]*)$/.exec(c);
+    return m ? { num: Number(m[1]), suffix: m[2]!, raw: c } : null;
+  });
+  if (
+    parsed.every((p) => p !== null) &&
+    parsed.every((p) => p!.suffix === parsed[0]!.suffix)
+  ) {
+    let contiguous = true;
+    for (let i = 1; i < parsed.length; i++) {
+      if (parsed[i]!.num !== parsed[i - 1]!.num + 1) {
+        contiguous = false;
+        break;
+      }
+    }
+    if (contiguous) {
+      return `${parsed[0]!.num}–${parsed[parsed.length - 1]!.num}${parsed[0]!.suffix}`;
+    }
+  }
+  return unique.join(", ");
+}
+
+/**
+ * Formats a clean title for a solo-member event round (e.g.
+ * "SeoAh My Destiny Sonyo (Divine02 308–310Z)").
+ */
+export function buildSoloRoundTitle(params: {
+  memberName: string;
+  season: string;
+  objektClass: string;
+  collectionNos: readonly string[];
+  apolloEventName: string | null;
+  apolloDescription: string | null;
+  provenanceClass: ProvenanceClass;
+}): string {
+  const range = formatCollectionNoRange(params.collectionNos);
+  const colTag = range ? `${params.season} ${range}` : params.season;
+  const cleanEvent = (params.apolloEventName ?? "").trim();
+  if (!cleanEvent) {
+    return `${params.memberName} ${params.season} ${params.objektClass} (${range || params.objektClass})`;
+  }
+  const isBonusCard =
+    params.provenanceClass === "free_reward" &&
+    Boolean(params.apolloDescription) &&
+    /\b(?:set\s+owners?|completion|bonus|for\s+completing)\b/i.test(
+      params.apolloDescription ?? "",
+    );
+  const suffix = isBonusCard ? ` Bonus (${colTag})` : ` (${colTag})`;
+  return `${cleanEvent}${suffix}`;
+}
+
+function normalizeMemberToken(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Detects when a drop-level Apollo record (`artistId|season|collectionNo`) belongs
+ * to a DIFFERENT member's solo event (e.g. `Atom02 HeeJin 347Z` vs `Atom02 HaSeul 347Z`,
+ * or `Atom02 504Z` reused across member birthdays), signaling that this collection
+ * needs its own per-collection Apollo metadata lookup.
+ */
+export function isDifferentMemberSoloEvent(params: {
+  rawMember: string;
+  eventSlug: string | null;
+  eventName: string | null;
+  artistMemberNames: readonly string[];
+}): boolean {
+  const hay = `${params.eventSlug ?? ""} ${params.eventName ?? ""}`.trim();
+  if (!hay) return false;
+
+  const selfNorm = normalizeMemberToken(params.rawMember);
+  if (!selfNorm) return false;
+
+  const hayTokens = hay
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const adjacentPairs = new Set<string>();
+  for (let i = 0; i + 1 < hayTokens.length; i++) {
+    adjacentPairs.add(`${hayTokens[i]!}${hayTokens[i + 1]!}`);
+  }
+  const tokenSet = new Set(hayTokens);
+
+  const matchesMember = (name: string): boolean => {
+    const norm = normalizeMemberToken(name);
+    if (norm.length < 3) return false;
+    return tokenSet.has(norm) || adjacentPairs.has(norm);
+  };
+
+  if (matchesMember(params.rawMember)) return false;
+
+  return params.artistMemberNames.some((other) => {
+    const otherNorm = normalizeMemberToken(other);
+    return otherNorm !== selfNorm && matchesMember(other);
+  });
+}
+
+/**
  * On-chain verified COSMO shop drops sold as blind random packs (`random_pack`)
  * or subunit random packs (`unit_random`) where buyers cannot pick an individual
  * member. They still count toward paid purchases & unique buyers, but are excluded

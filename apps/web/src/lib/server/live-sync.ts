@@ -10,6 +10,7 @@ import {
   type LiveSpinLog,
 } from "./live-leaderboards-spins";
 import {
+  apolloCollectionCache,
   apolloDropMetadata,
   collectionDailyMints,
   collections,
@@ -26,12 +27,16 @@ import {
 } from "@objekt-stats/db";
 import {
   applyApolloToRoundMeta,
+  BASE_OBJEKT_CONTRACT,
   buildEnrichedRoundTitle,
+  buildSoloRoundTitle,
+  classifyApolloProvenance,
   classifyTradeSymmetry,
   computeArtistSeriesStats,
   computeMemberTradeRankings,
   detectTradesFromTransfers,
   isCleanSoloPremiumSwap,
+  isDifferentMemberSoloEvent,
   isEligibleP2PTransfer,
   isRealisticAsymmetricSwap,
   isSameClassSwap,
@@ -39,13 +44,19 @@ import {
   makeApolloDropKey,
   makeWalletPairKey,
   shortenAddress,
+  toApolloSlug,
   type ApolloDropProvenance,
   type P2PTransferEvent,
   type ProvenanceClass,
   type SaleRoundInput,
 } from "@objekt-stats/stats";
 
-const ABSTRACT_OBJEKT = "0x99bb83ae9bb0c0a6be865cacf67760947f91cb70";
+const BASE_OBJEKT = BASE_OBJEKT_CONTRACT;
+const BASE_FIRST_NATIVE_BLOCK = 67_373_256;
+const BASE_FALLBACK_RPCS = [
+  "https://base-rpc.publicnode.com",
+  "https://base.gateway.tenderly.co",
+] as const;
 const ERC721_TRANSFER_TOPIC =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const ZERO_TOPIC =
@@ -203,16 +214,48 @@ function inferAutoRoundGroup(
   };
 }
 
-async function rpc<T>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
-  const res = await fetch(rpcUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
-  });
-  if (!res.ok) throw new Error(`RPC HTTP ${res.status} on ${method}`);
-  const json = (await res.json()) as { result?: T; error?: { message: string } };
-  if (json.error) throw new Error(`RPC error: ${json.error.message}`);
-  return json.result as T;
+async function rpc<T>(
+  rpcUrls: string | readonly string[],
+  method: string,
+  params: unknown[],
+): Promise<T> {
+  const urls = Array.isArray(rpcUrls) ? rpcUrls : [rpcUrls];
+  let lastErr: Error | null = null;
+  for (const rpcUrl of urls) {
+    try {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", method, params, id: 1 }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!res.ok) {
+        lastErr = new Error(`RPC HTTP ${res.status} on ${method}`);
+        continue;
+      }
+      const json = (await res.json()) as {
+        result?: T;
+        error?: { message: string };
+      };
+      if (json.error) {
+        const err = new Error(`RPC error: ${json.error.message}`);
+        // Propagate deterministic log-range limits immediately so adaptive halving triggers
+        if (isRpcRangeLimitError(err.message)) {
+          throw err;
+        }
+        lastErr = err;
+        continue;
+      }
+      return json.result as T;
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err));
+      if (isRpcRangeLimitError(e.message)) {
+        throw e;
+      }
+      lastErr = e;
+    }
+  }
+  throw lastErr ?? new Error(`RPC failed on ${method}`);
 }
 
 type FetchMetaResult =
@@ -301,14 +344,22 @@ export async function recomputeSaleRoundsInD1(
   rawD1: D1Database,
   dirtyRounds?: Set<string>,
   dirtySeasonsHint?: Set<string>,
+  dirtyCollectionSlugs?: Set<string>,
 ) {
   const allMembers = await db.select().from(members);
   const memberTotalsByArtist = new Map<string, number>();
+  const memberNameById = new Map<string, string>();
+  const artistMemberNames = new Map<string, string[]>();
   for (const m of allMembers) {
     memberTotalsByArtist.set(
       m.artistId,
       (memberTotalsByArtist.get(m.artistId) ?? 0) + 1,
     );
+    memberNameById.set(m.id, m.name);
+    const list = artistMemberNames.get(m.artistId) ?? [];
+    list.push(m.name);
+    if (m.cosmoName && m.cosmoName !== m.name) list.push(m.cosmoName);
+    artistMemberNames.set(m.artistId, list);
   }
 
   const existingRounds = await db.select().from(saleRounds);
@@ -377,6 +428,104 @@ export async function recomputeSaleRoundsInD1(
           .where(inArray(collections.season, Array.from(dirtySeasons)))
       : await db.select().from(collections);
 
+  // Also load per-collection Apollo cache rows so member-specific solo events sharing
+  // a collectionNo (e.g. Atom02 HeeJin 347Z vs HaSeul 347Z) resolve independently.
+  const apolloColMap = new Map<string, typeof apolloCollectionCache.$inferSelect>();
+  try {
+    const colApolloSlugs = Array.from(
+      new Set(
+        allCols
+          .filter(
+            (c) =>
+              c.memberId &&
+              c.totalMints > 0 &&
+              (c.artistId === "triples" || c.artistId === "artms"),
+          )
+          .map((c) => toApolloSlug(c.season, c.rawMemberName, c.collectionNo))
+          .filter(Boolean),
+      ),
+    );
+    for (let i = 0; i < colApolloSlugs.length; i += 80) {
+      const rows = await db
+        .select()
+        .from(apolloCollectionCache)
+        .where(
+          inArray(
+            apolloCollectionCache.apolloSlug,
+            colApolloSlugs.slice(i, i + 80),
+          ),
+        );
+      for (const r of rows) {
+        apolloColMap.set(r.apolloSlug, r);
+      }
+    }
+  } catch {
+    // Graceful if apollo_collection_cache is unavailable
+  }
+
+  const resolveColApolloProvenance = (
+    col: (typeof allCols)[number],
+  ): ApolloDropProvenance | null => {
+    const onOffline: "online" | "offline" =
+      col.onOffline === "offline" ? "offline" : "online";
+    const dropKey = makeApolloDropKey(col.artistId, col.season, col.collectionNo);
+    const apolloSlug = toApolloSlug(col.season, col.rawMemberName, col.collectionNo);
+    const cachedCol = apolloColMap.get(apolloSlug);
+    if (
+      cachedCol &&
+      (cachedCol.eventSlug || cachedCol.eventName || cachedCol.description)
+    ) {
+      const classified = classifyApolloProvenance({
+        artistId: col.artistId,
+        season: col.season,
+        collectionNo: col.collectionNo,
+        objektClass: col.objektClass,
+        onOffline,
+        description: cachedCol.description ?? null,
+        eventSlug: cachedCol.eventSlug ?? null,
+        eventName: cachedCol.eventName ?? null,
+        eventType: cachedCol.eventType ?? null,
+        eventDescription: cachedCol.eventDescription ?? null,
+      });
+      return {
+        dropKey,
+        sampleApolloSlug: apolloSlug,
+        artistId: col.artistId,
+        season: col.season,
+        collectionNo: col.collectionNo.toUpperCase(),
+        description: cachedCol.description ?? null,
+        eventSlug: cachedCol.eventSlug ?? null,
+        eventName: cachedCol.eventName ?? null,
+        eventType: cachedCol.eventType ?? null,
+        eventDescription: cachedCol.eventDescription ?? null,
+        twitterUrl: cachedCol.twitterUrl ?? null,
+        eraSlug: cachedCol.eraSlug ?? null,
+        eraName: cachedCol.eraName ?? null,
+        eraImageUrl: cachedCol.eraImageUrl ?? null,
+        provenanceClass: classified.provenanceClass,
+        passBillingMonth: classified.passBillingMonth,
+        passBillingLabel: classified.passBillingLabel,
+        isFreeDistribution: classified.isFreeDistribution,
+        fetchedAt: cachedCol.fetchedAt,
+      };
+    }
+
+    const dropProv = apolloDropMap.get(dropKey) ?? null;
+    if (!dropProv) return null;
+    const memberNames = artistMemberNames.get(col.artistId) ?? [];
+    if (
+      isDifferentMemberSoloEvent({
+        rawMember: col.rawMemberName,
+        eventSlug: dropProv.eventSlug,
+        eventName: dropProv.eventName,
+        artistMemberNames: memberNames,
+      })
+    ) {
+      return null;
+    }
+    return dropProv;
+  };
+
   interface RoundAcc {
     slug: string;
     artistId: string;
@@ -390,6 +539,10 @@ export async function recomputeSaleRoundsInD1(
     unitPriceUsd: number | null;
     includeInPopularity: boolean;
     isAutoDetected: boolean;
+    isSolo: boolean;
+    soloMemberId: string | null;
+    soloMemberName: string | null;
+    provenanceClass: ProvenanceClass;
     notes: string | null;
     apolloEventSlug: string | null;
     apolloEventName: string | null;
@@ -398,11 +551,56 @@ export async function recomputeSaleRoundsInD1(
     apolloTwitterUrl: string | null;
     apolloDescription: string | null;
     collectionSlugs: string[];
+    collectionNos: Set<string>;
+    componentAutoSlugs: Set<string>;
     memberMints: Map<string, number>;
     memberUniqueBuyers: Map<string, number>;
   }
 
   const rounds = new Map<string, RoundAcc>();
+
+  // First pass: detect 1-member solo drops & member-specific collectionNo collisions
+  // (e.g. Atom02 HeeJin 347Z vs HaSeul 347Z, Divine02 SeoAh 308–310Z).
+  const eligibleCols = allCols.filter(
+    (col) =>
+      Boolean(col.memberId) &&
+      col.totalMints > 0 &&
+      (col.artistId === "triples" || col.artistId === "artms"),
+  );
+  const colPrepared = eligibleCols.map((col) => {
+    const onOffline: "online" | "offline" =
+      col.onOffline === "offline" ? "offline" : "online";
+    const auto = inferAutoRoundGroup(
+      col.artistId,
+      col.season,
+      col.objektClass,
+      col.collectionNo,
+      onOffline,
+    );
+    const apolloProv = resolveColApolloProvenance(col);
+    return { col, onOffline, auto, apolloProv };
+  });
+
+  const membersByAutoSlug = new Map<string, Set<string>>();
+  const eventSlugsByAutoSlug = new Map<string, Set<string>>();
+  const membersBySeasonEvent = new Map<string, Set<string>>();
+  for (const item of colPrepared) {
+    const memId = item.col.memberId!;
+    const aMem = membersByAutoSlug.get(item.auto.slug) ?? new Set<string>();
+    aMem.add(memId);
+    membersByAutoSlug.set(item.auto.slug, aMem);
+
+    if (item.apolloProv?.eventSlug) {
+      const aEv = eventSlugsByAutoSlug.get(item.auto.slug) ?? new Set<string>();
+      aEv.add(item.apolloProv.eventSlug);
+      eventSlugsByAutoSlug.set(item.auto.slug, aEv);
+
+      const seKey = `${item.col.artistId}|${item.col.season}|${item.apolloProv.eventSlug}`;
+      const seMem = membersBySeasonEvent.get(seKey) ?? new Set<string>();
+      seMem.add(memId);
+      membersBySeasonEvent.set(seKey, seMem);
+    }
+  }
 
   // Preserve exact deduplicated unique buyers & top-wallet share from deep indexer where available
   const existingRoundStats =
@@ -419,60 +617,119 @@ export async function recomputeSaleRoundsInD1(
     existingRounds.map((r) => [r.slug, r.uniqueBuyers]),
   );
 
-  for (const col of allCols) {
-    if (!col.memberId || col.totalMints <= 0) continue;
-    if (col.artistId !== "triples" && col.artistId !== "artms") continue;
-
-    const auto = inferAutoRoundGroup(
-      col.artistId,
-      col.season,
-      col.objektClass,
-      col.collectionNo,
-      col.onOffline === "offline" ? "offline" : "online",
-    );
+  for (const { col, onOffline, auto, apolloProv } of colPrepared) {
+    const memberId = col.memberId!;
     const curated = curatedMetaBySlug.get(auto.slug);
-    const dropKey = makeApolloDropKey(col.artistId, col.season, col.collectionNo);
-    const apolloProv = apolloDropMap.get(dropKey) ?? null;
+    const isSoloEligibleClass =
+      col.objektClass !== "First" &&
+      col.objektClass !== "Welcome" &&
+      col.objektClass !== "Special" &&
+      col.objektClass !== "Zero";
+    const autoMembers = membersByAutoSlug.get(auto.slug);
+    const autoEvents = eventSlugsByAutoSlug.get(auto.slug);
+    const seasonEventMembers = apolloProv?.eventSlug
+      ? membersBySeasonEvent.get(
+          `${col.artistId}|${col.season}|${apolloProv.eventSlug}`,
+        )
+      : null;
+    const isSoloEvent = Boolean(
+      apolloProv?.eventSlug &&
+        seasonEventMembers &&
+        seasonEventMembers.size === 1,
+    );
+    const isMultiEventCollision = Boolean(
+      !curated &&
+        isSoloEligibleClass &&
+        autoEvents &&
+        autoEvents.size >= 2 &&
+        isSoloEvent,
+    );
+    const isSoloCollection = Boolean(
+      !curated &&
+        isSoloEligibleClass &&
+        ((autoMembers?.size ?? 0) === 1 || isMultiEventCollision),
+    );
 
-    const key = curated?.slug ?? auto.slug;
+    // Avoid creating transient solo rounds on the very first 1–9 untagged mints of a
+    // brand-new multi-member drop before member #2 or Apollo event metadata arrives.
+    if (isSoloCollection && !apolloProv?.eventSlug && col.totalMints < 10) {
+      continue;
+    }
+
+    const baseTitle = curated?.title ?? auto.title;
+    const baseMechanic = curated?.saleMechanic ?? auto.saleMechanic;
+    const basePop = curated?.includeInPopularity ?? auto.includeInPopularity;
+    const basePrice = curated?.unitPriceUsd ?? auto.unitPriceUsd;
+
+    const apolloAdjusted = apolloProv
+      ? applyApolloToRoundMeta({
+          objektClass: col.objektClass,
+          onOffline,
+          baseSaleMechanic: baseMechanic,
+          baseIncludeInPopularity: basePop,
+          baseUnitPriceUsd: basePrice,
+          provenance: apolloProv,
+        })
+      : {
+          saleMechanic: baseMechanic,
+          includeInPopularity: basePop,
+          unitPriceUsd: basePrice,
+        };
+
+    const soloSaleMechanic =
+      isSoloCollection &&
+      (apolloAdjusted.saleMechanic === "member_select" ||
+        apolloAdjusted.saleMechanic === "unit_select")
+        ? "solo_select"
+        : apolloAdjusted.saleMechanic;
+
+    let key = curated?.slug ?? auto.slug;
+    if (isSoloCollection) {
+      const isBonusBucket =
+        soloSaleMechanic === "reward" &&
+        (apolloProv?.eventType ?? "").toLowerCase() === "shop";
+      const classSuffix =
+        col.objektClass !== "Double"
+          ? `-${col.objektClass.toLowerCase()}`
+          : "";
+      const offSuffix = onOffline === "offline" ? "-physical" : "";
+      const bonusSuffix = isBonusBucket ? "-bonus" : "";
+      if (isSoloEvent && apolloProv?.eventSlug) {
+        key = `${col.artistId}-${col.season.toLowerCase()}-solo-${slugifyCollection(apolloProv.eventSlug)}${classSuffix}${offSuffix}${bonusSuffix}`;
+      } else {
+        const memSlug = slugifyCollection(
+          memberNameById.get(memberId) ?? col.rawMemberName,
+        );
+        key = `${col.artistId}-${col.season.toLowerCase()}-solo-${memSlug}-${col.collectionNo.toLowerCase()}${offSuffix}`;
+      }
+    }
+
     let acc = rounds.get(key);
     const firstTs = col.firstMintAt ?? col.updatedAt;
     const lastTs = col.lastMintAt ?? col.updatedAt;
 
     if (!acc) {
-      const baseTitle = curated?.title ?? auto.title;
-      const baseMechanic = curated?.saleMechanic ?? auto.saleMechanic;
-      const basePop = curated?.includeInPopularity ?? auto.includeInPopularity;
-      const basePrice = curated?.unitPriceUsd ?? auto.unitPriceUsd;
-      const onOff: "online" | "offline" =
-        col.onOffline === "offline" ? "offline" : "online";
-
-      const apolloAdjusted = apolloProv
-        ? applyApolloToRoundMeta({
-            objektClass: col.objektClass,
-            onOffline: onOff,
-            baseSaleMechanic: baseMechanic,
-            baseIncludeInPopularity: basePop,
-            baseUnitPriceUsd: basePrice,
-            provenance: apolloProv,
-          })
-        : {
-            saleMechanic: baseMechanic,
-            includeInPopularity: basePop,
-            unitPriceUsd: basePrice,
-          };
-
-      const enrichedTitle = apolloProv
-        ? buildEnrichedRoundTitle({
-            fallbackTitle: baseTitle,
+      const enrichedTitle = isSoloCollection
+        ? buildSoloRoundTitle({
+            memberName: memberNameById.get(memberId) ?? col.rawMemberName,
             season: col.season,
             objektClass: col.objektClass,
-            collectionNo: col.collectionNo,
-            apolloEventName: apolloProv.eventName,
-            apolloDescription: apolloProv.description,
-            provenanceClass: apolloProv.provenanceClass,
+            collectionNos: [col.collectionNo],
+            apolloEventName: apolloProv?.eventName ?? null,
+            apolloDescription: apolloProv?.description ?? null,
+            provenanceClass: apolloProv?.provenanceClass ?? "unknown",
           })
-        : baseTitle;
+        : apolloProv
+          ? buildEnrichedRoundTitle({
+              fallbackTitle: baseTitle,
+              season: col.season,
+              objektClass: col.objektClass,
+              collectionNo: col.collectionNo,
+              apolloEventName: apolloProv.eventName,
+              apolloDescription: apolloProv.description,
+              provenanceClass: apolloProv.provenanceClass,
+            })
+          : baseTitle;
 
       acc = {
         slug: key,
@@ -480,22 +737,38 @@ export async function recomputeSaleRoundsInD1(
         title: enrichedTitle,
         season: col.season,
         objektClass: col.objektClass,
-        onOffline: onOff,
-        saleMechanic: apolloAdjusted.saleMechanic,
+        onOffline,
+        saleMechanic: isSoloCollection
+          ? soloSaleMechanic
+          : apolloAdjusted.saleMechanic,
         startAt: firstTs,
         endAt: lastTs,
         unitPriceUsd: apolloAdjusted.unitPriceUsd,
-        includeInPopularity: apolloAdjusted.includeInPopularity,
+        includeInPopularity: isSoloCollection
+          ? false
+          : apolloAdjusted.includeInPopularity,
         isAutoDetected: curated ? false : true,
+        isSolo: isSoloCollection,
+        soloMemberId: isSoloCollection ? memberId : null,
+        soloMemberName: isSoloCollection
+          ? (memberNameById.get(memberId) ?? col.rawMemberName)
+          : null,
+        provenanceClass: apolloProv?.provenanceClass ?? "unknown",
         notes: curated?.notes ?? apolloProv?.description ?? null,
-        apolloEventSlug: apolloProv?.eventSlug ?? curated?.apolloEventSlug ?? null,
-        apolloEventName: apolloProv?.eventName ?? curated?.apolloEventName ?? null,
-        apolloEventType: apolloProv?.eventType ?? curated?.apolloEventType ?? null,
+        apolloEventSlug:
+          apolloProv?.eventSlug ?? curated?.apolloEventSlug ?? null,
+        apolloEventName:
+          apolloProv?.eventName ?? curated?.apolloEventName ?? null,
+        apolloEventType:
+          apolloProv?.eventType ?? curated?.apolloEventType ?? null,
         apolloEraName: apolloProv?.eraName ?? curated?.apolloEraName ?? null,
-        apolloTwitterUrl: apolloProv?.twitterUrl ?? curated?.apolloTwitterUrl ?? null,
+        apolloTwitterUrl:
+          apolloProv?.twitterUrl ?? curated?.apolloTwitterUrl ?? null,
         apolloDescription:
           apolloProv?.description ?? curated?.apolloDescription ?? null,
         collectionSlugs: [],
+        collectionNos: new Set<string>(),
+        componentAutoSlugs: new Set<string>(),
         memberMints: new Map(),
         memberUniqueBuyers: new Map(),
       };
@@ -503,24 +776,78 @@ export async function recomputeSaleRoundsInD1(
     }
 
     acc.collectionSlugs.push(col.slug);
+    acc.collectionNos.add(col.collectionNo.toUpperCase());
+    acc.componentAutoSlugs.add(auto.slug);
     acc.memberMints.set(
-      col.memberId,
-      (acc.memberMints.get(col.memberId) ?? 0) + col.totalMints,
+      memberId,
+      (acc.memberMints.get(memberId) ?? 0) + col.totalMints,
     );
     acc.memberUniqueBuyers.set(
-      col.memberId,
-      Math.max(acc.memberUniqueBuyers.get(col.memberId) ?? 0, col.uniqueMinters),
+      memberId,
+      Math.max(acc.memberUniqueBuyers.get(memberId) ?? 0, col.uniqueMinters),
     );
     if (firstTs < acc.startAt) acc.startAt = firstTs;
     if (lastTs > acc.endAt) acc.endAt = lastTs;
   }
 
-  const validRounds = Array.from(rounds.values()).filter(
-    (r) => r.memberMints.size >= 2 && (!dirtyRounds || dirtyRounds.size === 0 || dirtyRounds.has(r.slug)),
-  );
+  // Finalize multi-card solo round titles (e.g. "SeoAh My Destiny Sonyo (Divine02 308–310Z)")
+  for (const r of rounds.values()) {
+    if (r.isSolo && r.soloMemberName) {
+      r.title = buildSoloRoundTitle({
+        memberName: r.soloMemberName,
+        season: r.season,
+        objektClass: r.objektClass,
+        collectionNos: Array.from(r.collectionNos),
+        apolloEventName: r.apolloEventName,
+        apolloDescription: r.apolloDescription,
+        provenanceClass: r.provenanceClass,
+      });
+    }
+  }
+
+  const validRounds = Array.from(rounds.values()).filter((r) => {
+    const eligible = r.memberMints.size >= 2 || (r.isSolo && r.memberMints.size === 1);
+    if (!eligible) return false;
+    if (!dirtyRounds || dirtyRounds.size === 0) return true;
+    if (dirtyRounds.has(r.slug)) return true;
+    for (const autoSlug of r.componentAutoSlugs) {
+      if (dirtyRounds.has(autoSlug)) return true;
+    }
+    if (dirtyCollectionSlugs && dirtyCollectionSlugs.size > 0) {
+      if (r.collectionSlugs.some((cSlug) => dirtyCollectionSlugs.has(cSlug))) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  // Load any previously persisted stats for valid solo/recomputed slugs not covered by dirtyRounds
+  const extraStatSlugs = validRounds
+    .map((r) => r.slug)
+    .filter((slug) => !dirtyRounds || !dirtyRounds.has(slug));
+  if (extraStatSlugs.length > 0 && dirtyRounds && dirtyRounds.size > 0) {
+    for (let i = 0; i < extraStatSlugs.length; i += 40) {
+      const rows = await db
+        .select()
+        .from(saleRoundMemberStats)
+        .where(
+          inArray(
+            saleRoundMemberStats.roundSlug,
+            extraStatSlugs.slice(i, i + 40),
+          ),
+        );
+      for (const s of rows) {
+        existingStatByKey.set(`${s.roundSlug}|${s.memberId}`, s);
+      }
+    }
+  }
 
   for (const r of validRounds) {
     const fullCount = memberTotalsByArtist.get(r.artistId) ?? 24;
+    if (r.isSolo) {
+      r.includeInPopularity = false;
+      continue;
+    }
     if (
       r.isAutoDetected &&
       r.saleMechanic === "member_select" &&
@@ -538,9 +865,11 @@ export async function recomputeSaleRoundsInD1(
   >();
   if (validRounds.length > 0) {
     try {
-      const targetSlugs = validRounds.map((r) => r.slug);
-      for (let i = 0; i < targetSlugs.length; i += 40) {
-        const slice = targetSlugs.slice(i, i + 40);
+      const groupTargetSlugs = validRounds
+        .filter((r) => !r.isSolo)
+        .map((r) => r.slug);
+      for (let i = 0; i < groupTargetSlugs.length; i += 40) {
+        const slice = groupTargetSlugs.slice(i, i + 40);
         const placeholders = slice.map(() => "?").join(", ");
         const [roundRes, memberRes] = await rawD1.batch([
           rawD1
@@ -575,6 +904,38 @@ export async function recomputeSaleRoundsInD1(
           exactMemberBuyersMap.set(`${row.round_slug}|${row.member_id}`, {
             uniqueBuyers: Number(row.cnt ?? 0),
             topBuyerMints: Number(row.top_mints ?? 0),
+          });
+        }
+      }
+
+      // Deduplicate solo rounds across all their component collectionNos (`308Z + 309Z + 310Z`)
+      // filtered by `member_id` so reused collectionNos (e.g. HeeJin vs HaSeul 347Z) never collide.
+      const soloRounds = validRounds.filter((r) => r.isSolo && r.soloMemberId);
+      for (const r of soloRounds) {
+        const lookupSlugs = Array.from(
+          new Set([r.slug, ...r.componentAutoSlugs]),
+        );
+        if (lookupSlugs.length === 0) continue;
+        const placeholders = lookupSlugs.map(() => "?").join(", ");
+        const soloRes = await rawD1
+          .prepare(
+            `SELECT COUNT(*) AS cnt, MAX(wallet_mints) AS top_mints
+             FROM (
+               SELECT wallet, SUM(mint_count) AS wallet_mints
+               FROM live_round_buyers
+               WHERE round_slug IN (${placeholders}) AND member_id = ?
+               GROUP BY wallet
+             )`,
+          )
+          .bind(...lookupSlugs, r.soloMemberId!)
+          .first<{ cnt: number | null; top_mints: number | null }>();
+        const cnt = Number(soloRes?.cnt ?? 0);
+        const topMints = Number(soloRes?.top_mints ?? 0);
+        if (cnt > 0) {
+          exactRoundBuyersMap.set(r.slug, cnt);
+          exactMemberBuyersMap.set(`${r.slug}|${r.soloMemberId!}`, {
+            uniqueBuyers: cnt,
+            topBuyerMints: topMints,
           });
         }
       }
@@ -729,6 +1090,12 @@ export async function recomputeSaleRoundsInD1(
   const insertRoundCol = rawD1.prepare(
     `INSERT OR IGNORE INTO sale_round_collections (round_slug, collection_slug) VALUES (?, ?)`,
   );
+  const pruneMovedCol = rawD1.prepare(
+    `DELETE FROM sale_round_collections WHERE collection_slug = ? AND round_slug != ?`,
+  );
+  const pruneTempSoloCol = rawD1.prepare(
+    `DELETE FROM sale_round_collections WHERE collection_slug = ? AND round_slug LIKE '%-solo-%' AND round_slug != ?`,
+  );
   const upsertStat = rawD1.prepare(
     `INSERT INTO sale_round_member_stats
       (round_slug, member_id, mint_count, unique_buyers, mints_per_buyer, top_buyer_share_pct, rank, unique_buyers_rank, share_pct, unique_buyers_share_pct, relative_index, unique_buyers_relative_index, z_score, rank_delta_prev, rolling5_rank, rolling10_rank, rolling5_relative_index, rolling10_relative_index, is_anomaly, anomaly_direction, anomaly_reason)
@@ -797,6 +1164,11 @@ export async function recomputeSaleRoundsInD1(
       ),
     );
     for (const cSlug of r.collectionSlugs) {
+      if (r.isSolo) {
+        stmts.push(pruneMovedCol.bind(cSlug, r.slug));
+      } else if (r.isAutoDetected) {
+        stmts.push(pruneTempSoloCol.bind(cSlug, r.slug));
+      }
       stmts.push(insertRoundCol.bind(r.slug, cSlug));
     }
     for (const s of statsByRound.get(r.slug) ?? []) {
@@ -826,6 +1198,28 @@ export async function recomputeSaleRoundsInD1(
         ),
       );
     }
+  }
+
+  if (validRounds.length > 0) {
+    // Clean up any empty superseded auto-detected rounds (e.g. temporary solo shells
+    // or split reused-collectionNo rounds) whose collections moved to canonical rounds.
+    stmts.push(
+      rawD1.prepare(
+        `DELETE FROM sale_rounds
+         WHERE is_auto_detected = 1
+           AND NOT EXISTS (
+             SELECT 1 FROM sale_round_collections src WHERE src.round_slug = sale_rounds.slug
+           )`,
+      ),
+    );
+    stmts.push(
+      rawD1.prepare(
+        `DELETE FROM sale_round_member_stats
+         WHERE NOT EXISTS (
+           SELECT 1 FROM sale_rounds sr WHERE sr.slug = sale_round_member_stats.round_slug
+         )`,
+      ),
+    );
   }
 
   for (let i = 0; i < stmts.length; i += 80) {
@@ -1000,7 +1394,12 @@ async function settlePendingTradesInD1(
     const events: P2PTransferEvent[] = rows.map((r) => ({
       txHash: r.txHash,
       logIndex: r.logIndex,
-      chain: r.chain === "polygon" ? "polygon" : "abstract",
+      chain:
+        r.chain === "polygon"
+          ? "polygon"
+          : r.chain === "base"
+            ? "base"
+            : "abstract",
       blockNumber: r.blockNumber,
       transferredAt: r.transferredAt,
       from: r.fromAddr,
@@ -1703,31 +2102,33 @@ function isRpcRangeLimitError(message: string): boolean {
  */
 export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   const db = createDb(env.DB);
-  const rpcUrl = env.ABSTRACT_RPC_URL || "https://api.mainnet.abs.xyz";
+  const baseRpcUrls = Array.from(
+    new Set([env.BASE_RPC_URL, ...BASE_FALLBACK_RPCS].filter(Boolean)),
+  );
   const maxTokens = Math.min(
     800,
     Math.max(10, Number(env.SYNC_MAX_TOKENS || "400")),
   );
 
-  const headHex = await rpc<string>(rpcUrl, "eth_blockNumber", []);
+  const headHex = await rpc<string>(baseRpcUrls, "eth_blockNumber", []);
   const headBlock = Number(BigInt(headHex));
 
   const [state] = await db
     .select()
     .from(syncState)
-    .where(eq(syncState.chain, "abstract"))
+    .where(eq(syncState.chain, "base"))
     .limit(1);
 
   const fromBlock = state?.lastIndexedBlock
-    ? state.lastIndexedBlock
-    : Math.max(6_363_806, headBlock - 500);
-  let toBlock = Math.min(headBlock, fromBlock + 2_000);
+    ? Math.max(BASE_FIRST_NATIVE_BLOCK, state.lastIndexedBlock)
+    : BASE_FIRST_NATIVE_BLOCK;
+  let toBlock = Math.min(headBlock, fromBlock + 15_000);
 
   if (fromBlock > headBlock) {
     const gravitySync = await runLiveGravitySync(
       db,
       env.DB,
-      rpcUrl,
+      baseRpcUrls,
       headBlock,
     ).catch(() => ({ votesAdded: 0, pollsRecomputed: 0 }));
     return {
@@ -1747,11 +2148,11 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
 
   // Fetch all ERC-721 Transfer logs; honor RPC-suggested safe ranges and adaptively shrink down to a 1-block window
   let allTransferLogs: RpcLog[] = [];
-  for (let attempt = 0; attempt < 14; attempt++) {
+  for (let attempt = 0; attempt < 16; attempt++) {
     try {
-      allTransferLogs = await rpc<RpcLog[]>(rpcUrl, "eth_getLogs", [
+      allTransferLogs = await rpc<RpcLog[]>(baseRpcUrls, "eth_getLogs", [
         {
-          address: ABSTRACT_OBJEKT,
+          address: BASE_OBJEKT,
           topics: [ERC721_TRANSFER_TOPIC],
           fromBlock: "0x" + fromBlock.toString(16),
           toBlock: "0x" + toBlock.toString(16),
@@ -1829,7 +2230,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
           tokenId,
         });
       } else if (isEligibleP2PTransfer(fromAddr, toAddr)) {
-        const { pairKey } = makeWalletPairKey("abstract", fromAddr, toAddr);
+        const { pairKey } = makeWalletPairKey("base", fromAddr, toAddr);
         parsedP2PLogs.push({
           txHash,
           logIndex,
@@ -1894,7 +2295,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
       const insertP2p = env.DB.prepare(
         `INSERT OR IGNORE INTO pending_p2p_transfers
           (tx_hash, log_index, chain, block_number, transferred_at, from_addr, to_addr, pair_key, token_id, status)
-         VALUES (?, ?, 'abstract', ?, ?, ?, ?, ?, ?, 'open')`,
+         VALUES (?, ?, 'base', ?, ?, ?, ?, ?, ?, 'open')`,
       );
       const p2pStmts = eligible.map((p) =>
         insertP2p.bind(
@@ -1922,12 +2323,17 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   const memberLookup = new Map<string, string>();
   const codeLookup = new Map<string, string>();
   const memberInfoById = new Map<string, { name: string; hexColor: string }>();
+  const artistMemberNamesByArtist = new Map<string, string[]>();
   for (const m of allMembers) {
     memberInfoById.set(m.id, { name: m.name, hexColor: m.hexColor });
     memberLookup.set(`${m.artistId}:${normalizeMemberKey(m.name)}`, m.id);
     memberLookup.set(`${m.artistId}:${normalizeMemberKey(m.cosmoName)}`, m.id);
     memberLookup.set(`${m.artistId}:${normalizeMemberKey(m.fullName)}`, m.id);
     codeLookup.set(`${m.artistId}:${m.code.toUpperCase()}`, m.id);
+    const list = artistMemberNamesByArtist.get(m.artistId) ?? [];
+    list.push(m.name);
+    if (m.cosmoName && m.cosmoName !== m.name) list.push(m.cosmoName);
+    artistMemberNamesByArtist.set(m.artistId, list);
   }
 
   // Count mints per (txHash, minter) across the fetched logs to accurately spot 1-card Spin rewards
@@ -1941,6 +2347,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
     await bufferP2PUpToBlock(toBlock);
 
     const spinRes = await processLiveSpinsAndPairMints(db, env.DB, {
+      chain: "base",
       spinLogs: parsedSpinLogs.filter((s) => s.blockNumber <= toBlock),
       resolvedMints: [],
       txWalletMintCounts,
@@ -1967,13 +2374,20 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
 
     await refreshDropScheduleIfStale(db, env.DB).catch(() => 0);
 
+    const gravitySync = await runLiveGravitySync(
+      db,
+      env.DB,
+      baseRpcUrls,
+      headBlock,
+    ).catch(() => ({ votesAdded: 0, pollsRecomputed: 0 }));
+
     const nextCursorBlock =
       toBlock === fromBlock && toBlock < headBlock ? toBlock + 1 : toBlock;
 
     await db
       .insert(syncState)
       .values({
-        chain: "abstract",
+        chain: "base",
         lastIndexedBlock: nextCursorBlock,
         lastIndexedTimestamp: latestLogIso,
         totalTokensIndexed: state?.totalTokensIndexed ?? 0,
@@ -2000,6 +2414,8 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
       spinsProcessed: spinRes.spinsProcessed,
       spinsPaired: spinRes.spinsPaired,
       leaderboardSeasonsUpdated: 0,
+      gravityVotesAdded: gravitySync.votesAdded,
+      gravityPollsRecomputed: gravitySync.pollsRecomputed,
       skippedReason: "no_new_mints",
     };
   }
@@ -2220,7 +2636,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   writeStmts.push(
     env.DB.prepare(
       `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at)
-       VALUES ('abstract', ?, ?, ?, ?)
+       VALUES ('base', ?, ?, ?, ?)
        ON CONFLICT(chain) DO UPDATE SET
          last_indexed_block = MAX(sync_state.last_indexed_block, excluded.last_indexed_block),
          last_indexed_timestamp = excluded.last_indexed_timestamp,
@@ -2303,6 +2719,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
     ? Math.max(15, Math.min(40, maxTokens - resolved.length))
     : 15;
   const spinRes = await processLiveSpinsAndPairMints(db, env.DB, {
+    chain: "base",
     spinLogs: parsedSpinLogs.filter((s) => s.blockNumber <= newCursorBlock),
     resolvedMints: okResolvedMints,
     txWalletMintCounts,
@@ -2321,6 +2738,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
     env.DB,
     colDeltas.values(),
     allConsumed ? 5 : 2,
+    artistMemberNamesByArtist,
   );
 
   let roundsUpdated = 0;
@@ -2328,6 +2746,7 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   if (trackedMintsAdded > 0) {
     const dirtyRoundSlugs = new Set<string>();
     const dirtySeasons = new Set<string>();
+    const dirtyCollectionSlugs = new Set<string>();
     for (const d of colDeltas.values()) {
       const auto = inferAutoRoundGroup(
         d.meta.artistId,
@@ -2338,12 +2757,14 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
       );
       dirtyRoundSlugs.add(auto.slug);
       dirtySeasons.add(d.meta.season);
+      dirtyCollectionSlugs.add(d.meta.slug);
     }
     const rec = await recomputeSaleRoundsInD1(
       db,
       env.DB,
       dirtyRoundSlugs,
       dirtySeasons,
+      dirtyCollectionSlugs,
     );
     roundsUpdated = rec.roundsUpdated;
 
@@ -2376,9 +2797,9 @@ export async function runEdgeLiveSync(env: Env): Promise<LiveSyncResult> {
   // Keep cached COSMO drop schedule warm in D1 (refreshes at most once every 30 min)
   await refreshDropScheduleIfStale(db, env.DB).catch(() => 0);
 
-  // Sync live Abstract Gravity votes, reveals, and metadata (only when caught up on Objekt mints)
+  // Sync live Base Gravity votes, reveals, and metadata (only when caught up on Objekt mints)
   const gravitySync = allConsumed
-    ? await runLiveGravitySync(db, env.DB, rpcUrl, headBlock).catch(() => ({
+    ? await runLiveGravitySync(db, env.DB, baseRpcUrls, headBlock).catch(() => ({
         metadataRefreshed: 0,
         votesAdded: 0,
         revealsDecoded: 0,

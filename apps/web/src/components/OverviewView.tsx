@@ -228,7 +228,9 @@ function groupOverviewRounds(
   rounds: RoundItem[],
   maxGroups: number,
 ): GroupedOverviewRound[] {
-  const paid = rounds.filter((r) => r.includeInPopularity);
+  const paid = rounds.filter(
+    (r) => r.includeInPopularity || r.saleMechanic === "solo_select",
+  );
   const source = paid.length > 0 ? paid : rounds;
 
   const groups: Array<{
@@ -418,7 +420,10 @@ export function OverviewView({
       ? (totalSpins / data.totals.totalMints) * 100
       : 0;
   const paidDigitalMints = data.totals.paidDigitalMints ?? 0;
-  const abstractChain = data.syncState.find((s) => s.chain === "abstract");
+  const liveChain =
+    data.syncState.find((s) => s.chain === "base") ??
+    data.syncState.find((s) => s.chain === "abstract");
+  const liveChainLabel = liveChain?.chain === "base" ? "Base" : "Abstract";
   const isSyncStalled = Boolean(data.abstractSyncStalled);
   const isCatchingUp =
     !isSyncStalled &&
@@ -439,17 +444,17 @@ export function OverviewView({
               <span className="font-normal text-zinc-400">Objekt Stats</span>
             </h1>
             <p className="text-sm text-zinc-400">
-              Buyer, mint, Spin and member statistics cover Polygon and Abstract through December 7, 2026.
-              Base activity is available in User Cost.
+              Live on-chain COSMO buyer, mint, Spin, and member demand analytics
+              across Polygon, Abstract, and Base.
             </p>
           </div>
 
           <div
             className="inline-flex items-center gap-2 font-mono text-xs text-zinc-400 shrink-0"
             title={
-              abstractChain
-                ? `Abstract block #${abstractChain.lastIndexedBlock.toLocaleString()} (${abstractChain.lastIndexedTimestamp ?? ""})`
-                : "Live Abstract chain indexer"
+              liveChain
+                ? `${liveChainLabel} block #${liveChain.lastIndexedBlock.toLocaleString()} (${liveChain.lastIndexedTimestamp ?? ""})`
+                : "Live Base chain indexer"
             }
           >
             <span
@@ -470,7 +475,7 @@ export function OverviewView({
                     : "text-zinc-400"
               }
             >
-              Abstract · {formatSyncAge(data.abstractLagMinutes, isSyncStalled)}
+              {liveChainLabel} · {formatSyncAge(data.abstractLagMinutes, isSyncStalled)}
             </span>
           </div>
         </div>
@@ -498,7 +503,7 @@ export function OverviewView({
               )}
 
             <div
-              title={`SUM(collections.total_mints) across ${data.totals.collectionCount.toLocaleString()} collections on Polygon + Abstract (${paidDigitalMints.toLocaleString()} paid digital)`}
+              title={`SUM(collections.total_mints) across ${data.totals.collectionCount.toLocaleString()} collections on Polygon + Abstract + Base (${paidDigitalMints.toLocaleString()} paid digital)`}
             >
               <div className="text-xs text-zinc-500">On-Chain Mints</div>
               <div className="mt-0.5 flex items-baseline gap-2">
@@ -640,15 +645,15 @@ export function OverviewView({
               </span>{" "}
               total (100% indexed).
             </div>
-            {abstractChain && (
+            {liveChain && (
               <div>
-                <span className="text-zinc-200">Indexer Cursor:</span> Abstract
-                block{" "}
+                <span className="text-zinc-200">Indexer Cursor:</span>{" "}
+                {liveChainLabel} block{" "}
                 <span className="text-zinc-300">
-                  #{abstractChain.lastIndexedBlock.toLocaleString()}
+                  #{liveChain.lastIndexedBlock.toLocaleString()}
                 </span>
-                {abstractChain.lastIndexedTimestamp
-                  ? ` (${abstractChain.lastIndexedTimestamp.slice(0, 19).replace("T", " ")} UTC)`
+                {liveChain.lastIndexedTimestamp
+                  ? ` (${liveChain.lastIndexedTimestamp.slice(0, 19).replace("T", " ")} UTC)`
                   : ""}
                 .
               </div>
@@ -1072,7 +1077,7 @@ export function OverviewView({
                 />
               </div>
               <p className="mt-0.5 text-xs text-zinc-400">
-                Latest member-select COSMO shop releases
+                Latest member-select &amp; solo COSMO shop releases
               </p>
             </div>
             <Link
@@ -1087,9 +1092,10 @@ export function OverviewView({
           {showRoundsMath && (
             <div className="border-b border-zinc-800/70 bg-[#0d0d10] px-4 py-3 font-mono text-[11px] leading-relaxed text-zinc-400 space-y-1 sm:px-5">
               <div>
-                <span className="text-zinc-200">Filter:</span> Member-select paid
-                digital drops only (excludes random/unit packs, Welcome, Special
-                grid rewards, Premier 401Z/402Z, promos, Pass+, offline scans).
+                <span className="text-zinc-200">Filter:</span> Member-select and
+                solo paid digital drops (excludes random/unit packs, Welcome,
+                Special grid rewards, Premier 401Z/402Z, promos, Pass+, offline
+                scans). Solo drops are excluded from cross-member Demand Index.
               </div>
               <div>
                 <span className="text-zinc-200">Grouping:</span> Multi-card sets
@@ -1136,6 +1142,11 @@ export function OverviewView({
                   <div className="flex items-baseline justify-between gap-3">
                     <p className="text-[13px] font-medium text-zinc-100 group-hover:text-white truncate">
                       {g.displayTitle}
+                      {r.participatingMembers === 1 && (
+                        <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-normal uppercase text-zinc-300">
+                          Solo
+                        </span>
+                      )}
                       {g.cardTag && (
                         <span className="ml-1.5 font-mono text-[11px] font-normal text-zinc-500">
                           {g.cardTag}
