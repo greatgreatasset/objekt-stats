@@ -377,7 +377,14 @@ function TradesPage() {
             <p className="text-sm text-zinc-400">
               Reciprocal user-to-user Objekt swaps (1↔1, 2↔2, and asymmetric
               2:1 / 3:1+ trades within 30 minutes). Primary mints, Spins, and
-              burns are excluded.
+              burns are excluded. Collection rankings and search cover the top 400 by traded volume.
+            </p>
+            <p className="text-xs text-zinc-400">
+              Historical coverage depends on the imported Polygon or Abstract snapshot. Base capture through {data.coverage?.captured?.slice(0,16).replace("T"," ") ?? "unknown"} UTC.
+              {" "}Observed swaps {data.totals.windowStart?.slice(0,10) ?? "unknown"} – {data.totals.windowEnd?.slice(0,10) ?? "unknown"}.
+              {" "}{data.coverage?.pending ?? "Unknown"} open Base transfers
+              {data.coverage?.oldest && ` · oldest ${data.coverage.oldest}`}.
+              Settlement waits for a 30-minute gap. Trader and overpayer counts are lower bounds where only historical totals survive.
             </p>
           </div>
 
@@ -1148,7 +1155,7 @@ function TradesPage() {
                     type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search member, season, or collection number..."
+                    placeholder="Search the top 400 by member, season or number…"
                     className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
                   />
                 </div>

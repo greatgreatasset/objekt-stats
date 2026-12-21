@@ -1,15 +1,41 @@
+import { unpackHistory } from "../../lib/trend-history";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowDown, Eye, EyeOff } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { readableHexOnDark, TrendChart } from "../../components/TrendChart";
-import { getMembersMatrix, type ArtistSlug } from "../../lib/server/queries";
+import {
+  expectedFullRosterSize,
+  filterRoundsByRosterScope,
+  fullRosterLabel,
+  isFullRosterRound,
+  type RosterScope,
+} from "../../lib/roster-scope";
+import { getMemberTrends, type ArtistSlug } from "../../lib/server/queries";
 
 export const Route = createFileRoute("/members/")({
-  validateSearch: (search: Record<string, unknown>): { artist?: ArtistSlug } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { artist?: ArtistSlug } => ({
     artist: search.artist === "artms" ? "artms" : undefined,
   }),
   loaderDeps: ({ search }) => ({ artist: search.artist ?? "triples" }),
-  loader: ({ deps }) => getMembersMatrix({ data: deps.artist }),
+  loader: ({ deps }) => getMemberTrends({ data: deps.artist }),
+  head: ({ loaderData }) => {
+    const name = loaderData?.artist?.name ?? "COSMO";
+    const title = name + " member trends · Objekt Stats";
+    const description =
+      "Compare " +
+      name +
+      " members by wallet estimates, mints, relative demand and rolling ranks across releases.";
+    return {
+      meta: [
+        { title },
+        { name: "description", content: description },
+        { property: "og:title", content: title },
+        { property: "og:description", content: description },
+      ],
+    };
+  },
   component: MembersPage,
 });
 
@@ -41,31 +67,67 @@ function computeInitialSelected(
 }
 
 function MembersPage() {
-  const data = Route.useLoaderData();
+  const payload = Route.useLoaderData();
+  const data = useMemo(
+    () => ({
+      ...payload,
+      members: payload.members.map((m) => ({
+        ...m,
+        history: unpackHistory(m.history, payload.rounds),
+      })),
+    }),
+    [payload],
+  );
+  const [wideMatrix, setWideMatrix] = useState(false);
   const { artist } = Route.useSearch();
+  const artistSlug = artist === "artms" ? "artms" : "triples";
+  const artistName =
+    data.artist?.name ?? (artistSlug === "artms" ? "ARTMS" : "tripleS");
+  const fullRosterSize = expectedFullRosterSize(artistSlug);
+  const fullRosterTag = fullRosterLabel(artistSlug);
+
   const [sortBy, setSortBy] = useState<SortKey>("buyersIndex");
+  const [rosterScope, setRosterScope] = useState<RosterScope>("full");
   const [tableScope, setTableScope] = useState<"all" | "window">("all");
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     computeInitialSelected(data.members),
   );
+
+  const fullRosterCount = useMemo(
+    () =>
+      data.rounds.filter((r) =>
+        isFullRosterRound(r.participatingMembers, artistSlug),
+      ).length,
+    [data.rounds, artistSlug],
+  );
+  const hasPartialRounds =
+    fullRosterCount >= 2 && fullRosterCount < data.rounds.length;
+  const effectiveRosterScope: RosterScope = hasPartialRounds
+    ? rosterScope
+    : "all";
+
+  const scopedRounds = useMemo(
+    () =>
+      filterRoundsByRosterScope(data.rounds, artistSlug, effectiveRosterScope),
+    [data.rounds, artistSlug, effectiveRosterScope],
+  );
+
   const [chartRange, setChartRange] = useState<{
     startIdx: number;
     endIdx: number;
     isZoomed: boolean;
   }>({
     startIdx: 0,
-    endIdx: Math.max(0, data.rounds.length - 1),
+    endIdx: Math.max(0, scopedRounds.length - 1),
     isZoomed: false,
   });
 
-  const artistSlug = artist === "artms" ? "artms" : "triples";
-  const artistName =
-    data.artist?.name ?? (artistSlug === "artms" ? "ARTMS" : "tripleS");
-  const hasStats = data.rounds.length > 0;
+  const hasStats = scopedRounds.length > 0;
 
-  // Reset selected members cleanly when switching tripleS <-> ARTMS
+  // Reset selected members and scope cleanly when switching tripleS <-> ARTMS
   useEffect(() => {
     setSelectedIds(computeInitialSelected(data.members));
+    setRosterScope("full");
     setTableScope("all");
   }, [artistSlug, data.members]);
 
@@ -95,13 +157,17 @@ function MembersPage() {
   const windowRounds = useMemo(
     () =>
       effectiveWindowMode
-        ? data.rounds.slice(chartRange.startIdx, chartRange.endIdx + 1)
-        : data.rounds,
-    [data.rounds, effectiveWindowMode, chartRange.startIdx, chartRange.endIdx],
+        ? scopedRounds.slice(chartRange.startIdx, chartRange.endIdx + 1)
+        : scopedRounds,
+    [scopedRounds, effectiveWindowMode, chartRange.startIdx, chartRange.endIdx],
+  );
+
+  const roundParticipantsBySlug = useMemo(
+    () => new Map(data.rounds.map((r) => [r.slug, r.participatingMembers])),
+    [data.rounds],
   );
 
   const displayMembers = useMemo(() => {
-    if (!effectiveWindowMode) return data.members;
     const windowSlugSet = new Set(windowRounds.map((r) => r.slug));
 
     return data.members.map((m) => {
@@ -142,8 +208,24 @@ function MembersPage() {
           : null;
       const latest = rows[rows.length - 1];
       const prev = rows.length >= 2 ? rows[rows.length - 2] : undefined;
+      const latestParticipating = latest
+        ? (roundParticipantsBySlug.get(latest.roundSlug) ?? fullRosterSize)
+        : null;
+      const prevParticipating = prev
+        ? (roundParticipantsBySlug.get(prev.roundSlug) ?? fullRosterSize)
+        : null;
       const latestRankDelta =
-        latest && prev ? prev.uniqueBuyersRank - latest.uniqueBuyersRank : null;
+        latest &&
+        prev &&
+        latestParticipating !== null &&
+        prevParticipating !== null &&
+        Math.abs(latestParticipating - prevParticipating) <=
+          Math.max(
+            2,
+            Math.round(Math.min(latestParticipating, prevParticipating) * 0.25),
+          )
+          ? prev.uniqueBuyersRank - latest.uniqueBuyersRank
+          : null;
       const tail5 = rows.slice(-5);
       const rolling5Rank =
         tail5.length > 0
@@ -163,13 +245,14 @@ function MembersPage() {
         avgMintsPerBuyer,
         avgBuyersRank,
         latestBuyersRank: latest?.uniqueBuyersRank ?? null,
+        latestParticipating,
         latestRankDelta,
         rolling5Rank,
         avgRelativeIndex,
         avgBuyersRelativeIndex,
       };
     });
-  }, [data.members, effectiveWindowMode, windowRounds]);
+  }, [data.members, windowRounds, roundParticipantsBySlug, fullRosterSize]);
 
   const sortedMembers = useMemo(() => {
     const list = [...displayMembers];
@@ -232,8 +315,8 @@ function MembersPage() {
     [displayMembers],
   );
 
-  const firstRound = data.rounds[0] ?? null;
-  const latestRound = data.rounds[data.rounds.length - 1] ?? null;
+  const firstRound = scopedRounds[0] ?? null;
+  const latestRound = scopedRounds[scopedRounds.length - 1] ?? null;
 
   return (
     <div className="space-y-8">
@@ -248,19 +331,33 @@ function MembersPage() {
           </h1>
           <p className="text-sm text-zinc-400">
             Normalized demand across{" "}
-            <span className="font-mono text-zinc-200">{data.rounds.length}</span>{" "}
-            paid popularity rounds. Ranked by{" "}
-            <strong className="text-zinc-200">Unique Buyers</strong> by default
-            to prevent whale distortion.
+            <span className="font-mono text-zinc-200">
+              {scopedRounds.length}
+            </span>{" "}
+            {hasPartialRounds && effectiveRosterScope === "full"
+              ? `full-roster (${fullRosterTag}) paid rounds`
+              : "paid popularity rounds"}
+            {hasPartialRounds && effectiveRosterScope === "full" && (
+              <span className="text-zinc-500">
+                {" "}
+                ({data.rounds.length} incl. sub-units)
+              </span>
+            )}
+            . Ranked by <strong className="text-zinc-200">Unique Buyers</strong>{" "}
+            by default so a large order from one wallet counts once per member.
           </p>
         </div>
 
         <div className="flex flex-wrap items-baseline gap-x-8 gap-y-3 pt-1">
           <div>
-            <div className="text-xs text-zinc-400">Paid Popularity Rounds</div>
+            <div className="text-xs text-zinc-400">
+              {hasPartialRounds && effectiveRosterScope === "full"
+                ? `Paid ${fullRosterTag} Rounds`
+                : "Paid Popularity Rounds"}
+            </div>
             <div className="mt-0.5 flex items-baseline gap-2">
               <span className="font-mono text-xl font-semibold text-white tabular-nums">
-                {data.rounds.length.toLocaleString()}
+                {scopedRounds.length.toLocaleString()}
               </span>
               {firstRound && latestRound && (
                 <span className="font-mono text-xs text-zinc-400 tabular-nums">
@@ -314,6 +411,8 @@ function MembersPage() {
         artistId={artistSlug}
         selectedIds={selectedIds}
         onSelectedIdsChange={setSelectedIds}
+        rosterScope={effectiveRosterScope}
+        onRosterScopeChange={setRosterScope}
         onRangeChange={handleRangeChange}
       />
 
@@ -325,6 +424,19 @@ function MembersPage() {
               <h2 className="text-base font-semibold text-white">
                 Member Popularity Matrix
               </h2>
+              {hasPartialRounds && (
+                <span
+                  className={`rounded px-2 py-0.5 font-mono text-xs font-medium ${
+                    effectiveRosterScope === "full"
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  {effectiveRosterScope === "full"
+                    ? `${fullRosterTag} Only (${scopedRounds.length})`
+                    : `All Drops (${data.rounds.length})`}
+                </span>
+              )}
               {effectiveWindowMode && windowRounds.length > 0 && (
                 <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-xs font-medium text-sky-300">
                   {windowRounds[0]!.startAt.slice(0, 10)} →{" "}
@@ -334,12 +446,45 @@ function MembersPage() {
               )}
             </div>
             <p className="text-xs text-zinc-400">
-              Click the eye toggle on any row to plot or hide that member on the
-              chart above, or click a name for their full profile.
+              Use the plot control to add or hide a member on the chart. Select
+              a name to open their profile.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Full-Roster vs All Drops sync toggle */}
+            {hasPartialRounds && (
+              <div
+                className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs"
+                role="group"
+                aria-label="Matrix roster scope"
+                title={`Filter chart and matrix to full ${fullRosterSize}-member drops or include partial-roster sub-unit drops`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setRosterScope("full")}
+                  className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                    effectiveRosterScope === "full"
+                      ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-inset ring-emerald-400/40"
+                      : "text-zinc-300 hover:text-white"
+                  }`}
+                >
+                  {fullRosterTag} Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRosterScope("all")}
+                  className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                    effectiveRosterScope === "all"
+                      ? "bg-amber-500/20 text-amber-200 ring-1 ring-inset ring-amber-400/40"
+                      : "text-zinc-300 hover:text-white"
+                  }`}
+                >
+                  All Drops
+                </button>
+              </div>
+            )}
+
             {/* Sync table with zoomed chart window */}
             {chartRange.isZoomed && (
               <div
@@ -356,7 +501,7 @@ function MembersPage() {
                       : "text-zinc-300 hover:text-white"
                   }`}
                 >
-                  All-Time ({data.rounds.length})
+                  All-Time ({scopedRounds.length})
                 </button>
                 <button
                   type="button"
@@ -402,11 +547,79 @@ function MembersPage() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-zinc-400 lg:hidden">
+          <span>{sortedMembers.length} members</span>
+          <button
+            className="min-h-10 text-[var(--accent)]"
+            type="button"
+            onClick={() => setWideMatrix((v) => !v)}
+          >
+            {wideMatrix ? "Show compact rows" : "Show full matrix"}
+          </button>
+        </div>
+        {!wideMatrix && (
+          <ul className="divide-y divide-zinc-800 lg:hidden">
+            {sortedMembers.map((m) => {
+              const on = selectedIds.includes(m.id);
+              return (
+                <li key={m.id} className="space-y-2 px-4 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Link
+                      to="/members/$memberId"
+                      params={{ memberId: m.id }}
+                      className="flex items-center gap-2 text-sm text-white"
+                    >
+                      <span
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: m.hexColor }}
+                      />
+                      {m.name}{" "}
+                      <span className="text-xs text-zinc-400">{m.code}</span>
+                    </Link>
+                    <button
+                      type="button"
+                      aria-pressed={on}
+                      aria-label={"Plot " + m.name}
+                      onClick={() => toggleMemberOnChart(m.id)}
+                      className="min-h-9 rounded-md border border-zinc-700 px-3 text-xs text-zinc-300 aria-pressed:border-[var(--accent)] aria-pressed:text-[var(--accent)]"
+                    >
+                      {on ? "Plotted" : "Plot"}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs tabular-nums text-zinc-400">
+                    <span>{m.roundsCount} releases</span>
+                    <span>
+                      Wallet index{" "}
+                      {m.avgBuyersRelativeIndex === null
+                        ? "—"
+                        : m.avgBuyersRelativeIndex.toFixed(2) + "×"}
+                    </span>
+                    <span>{m.totalMints.toLocaleString()} mints</span>
+                    <span>
+                      {m.avgBuyersPerRound?.toLocaleString() ?? "—"} wallets /
+                      release
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div
+          role="region"
+          tabIndex={0}
+          aria-label="Full member matrix"
+          className={
+            (wideMatrix ? "block" : "hidden lg:block") + " overflow-x-auto"
+          }
+        >
           <table className="w-full text-left text-sm">
             <thead className="border-b border-zinc-800/80 bg-[#0f0f12] text-xs uppercase tracking-wide text-zinc-400">
               <tr>
-                <th className="w-11 px-3 py-3 text-center" title="Plot on chart">
+                <th
+                  className="w-11 px-3 py-3 text-center"
+                  title="Plot on chart"
+                >
                   Plot
                 </th>
                 <th className="px-3 py-3">#</th>
@@ -468,7 +681,14 @@ function MembersPage() {
                   </button>
                 </th>
                 <th className="px-3 py-3 text-right">Mints/Buyer</th>
-                <th className="px-3 py-3 text-right">
+                <th
+                  className="px-3 py-3 text-right"
+                  title={
+                    effectiveRosterScope === "full"
+                      ? `Average Unique Buyers rank across full-roster (${fullRosterTag}) drops (#1–#${fullRosterSize})`
+                      : `Average raw Unique Buyers rank across all drops including partial-roster sub-units (switch to ${fullRosterTag} Only for apples-to-apples #1–#${fullRosterSize} averages)`
+                  }
+                >
                   <button
                     type="button"
                     onClick={() => setSortBy("avgBuyersRank")}
@@ -518,7 +738,10 @@ function MembersPage() {
                 const buyersIdx = m.avgBuyersRelativeIndex;
                 const barPct =
                   buyersIdx !== null
-                    ? Math.max(6, Math.min(100, (buyersIdx / maxBuyersIdx) * 100))
+                    ? Math.max(
+                        6,
+                        Math.min(100, (buyersIdx / maxBuyersIdx) * 100),
+                      )
                     : 0;
                 const avgTickPct = Math.min(100, (1 / maxBuyersIdx) * 100);
 
@@ -638,7 +861,15 @@ function MembersPage() {
                     <td className="px-3 py-3 text-right font-mono text-sm tabular-nums">
                       {m.latestBuyersRank !== null ? (
                         <span className="inline-flex items-center justify-end gap-1.5 text-zinc-100">
-                          <span>#{m.latestBuyersRank}</span>
+                          <span>
+                            #{m.latestBuyersRank}
+                            {m.latestParticipating !== null &&
+                              m.latestParticipating < fullRosterSize && (
+                                <span className="text-xs font-normal text-zinc-400">
+                                  /{m.latestParticipating}
+                                </span>
+                              )}
+                          </span>
                           {m.latestRankDelta !== null &&
                             m.latestRankDelta !== 0 && (
                               <span

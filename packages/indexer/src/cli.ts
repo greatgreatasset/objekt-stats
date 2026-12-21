@@ -37,9 +37,12 @@ import {
   aggregateGravityAndEmitSql,
   syncGravityMetadata,
   syncGravityVotesAbstract,
+  syncGravityVotesBase,
   syncGravityVotesPolygon,
 } from "./gravity-indexer.js";
 import { IndexerStore } from "./store.js";
+import { buildHistoryShadow } from "./history-shadow.js";
+import { probeCommand, scanCommand } from "./history-cli.js";
 import {
   aggregateTradesStreaming,
   turboSyncTransfersRpc,
@@ -73,7 +76,7 @@ async function resolveSpecificTokenIds(
   label = "tokens",
 ) {
   if (tokenIds.length === 0) {
-    console.log(`✓ No unresolved ${label} remaining.`);
+    console.log(`No ${label} due for resolution now.`);
     return { okCount: 0, missingCount: 0, errCount: 0 };
   }
 
@@ -207,7 +210,7 @@ async function turboResolveMetadata(
       );
     }
     if (pending.length === 0) {
-      console.log("✓ 100% of mint tokens resolved! Zero unresolved remaining.");
+      console.log(`No mint tokens due now. ${store.countUnresolvedMints(options.chain)} remain unresolved.`);
       break;
     }
     cursorTokenId = pending[pending.length - 1];
@@ -466,6 +469,21 @@ async function main() {
     ? resolve(rootDir, args.get("db")!)
     : resolve(rootDir, "data/raw/indexer.sqlite");
 
+  if (command === "history-scan") return scanCommand(rootDir, args);
+  if (command === "history-probe") return probeCommand(rootDir, args);
+  if (command.startsWith("history-") && command !== "history-shadow") throw Error("Unknown history command");
+
+  if (command === "history-shadow") {
+    const output = args.get("out");
+    if (!output || output === "true") throw Error("Pass --out with a new private SQLite path");
+    const summary = buildHistoryShadow({
+      legacy: dbPath,
+      base: resolve(rootDir, args.get("base-db") ?? "data/raw/base-backfill.sqlite"),
+    },resolve(rootDir,output));
+    console.log(JSON.stringify(summary,null,2));
+    return;
+  }
+
   if (command === "emit-base-d1") {
     const outDir = resolve(
       rootDir,
@@ -570,6 +588,7 @@ async function main() {
 
   if (
     command === "sync-gravity-meta" ||
+    command === "sync-gravity-base" ||
     command === "sync-gravity-abstract" ||
     command === "sync-gravity-polygon" ||
     command === "aggregate-gravity" ||
@@ -595,6 +614,12 @@ async function main() {
           forceResync: args.get("force") === "true",
         });
       }
+      if (command === "sync-gravity-base" || command === "sync-gravity-all") {
+        console.log(await syncGravityVotesBase(gStore, {
+          rpcUrl: args.get("base-rpc"),
+          toBlock: args.has("to") ? Number(args.get("to")) : undefined,
+        }));
+      }
       if (command === "sync-gravity-polygon" || command === "sync-gravity-all") {
         await syncGravityVotesPolygon(gStore, {
           rpcUrl: args.get("polygon-rpc") ?? undefined,
@@ -605,7 +630,7 @@ async function main() {
         aggregateGravityAndEmitSql(
           gStore,
           resolve(rootDir, "data"),
-          resolve(rootDir, "packages/db/generated"),
+          resolve(rootDir, args.get("out-dir") ?? "data/raw/gravity-export-" + Date.now()),
         );
       }
     } finally {
@@ -842,19 +867,21 @@ async function main() {
     }
 
     if (command === "turbo-sync-trades") {
-      const chainArg = args.get("chain") === "polygon" ? "polygon" : "abstract";
+      const chainArg = args.get("chain") ?? "abstract";
+      if (chainArg !== "polygon" && chainArg !== "abstract" && chainArg !== "base")
+        throw Error("Expected --chain polygon, abstract or base");
       const toBlock =
         args.get("to") !== undefined
           ? Number(args.get("to"))
           : chainArg === "polygon"
             ? POLYGON_END_BLOCK
-            : await getAbstractHeadBlock();
+            : chainArg === "base" ? await getBaseHeadBlock(args.get("rpc")) : await getAbstractHeadBlock();
       const fromBlock =
         args.get("from") !== undefined
           ? Number(args.get("from"))
           : chainArg === "polygon"
             ? POLYGON_START_BLOCK
-            : ABSTRACT_START_BLOCK;
+            : chainArg === "base" ? BASE_START_BLOCK : ABSTRACT_START_BLOCK;
       const chunkSize = Number(
         args.get("chunk") ?? (chainArg === "polygon" ? "10000" : "5000"),
       );

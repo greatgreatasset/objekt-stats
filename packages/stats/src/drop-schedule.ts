@@ -20,6 +20,7 @@ export interface ParsedDropScheduleItem {
   endAt: string | null;
   twitterUrl: string | null;
   imageUrl: string | null;
+  cancelled?: boolean;
 }
 
 export interface DropScheduleEntry extends ParsedDropScheduleItem {
@@ -54,47 +55,108 @@ function unescapeJsStringLiteral(raw: string | undefined): string | null {
   }
 }
 
-/**
- * Extracts event schedule records from Apollo's SSR `/events` HTML payload.
- * Handles TanStack Start / seroval dehydrated `new Date("...")` fields safely.
- */
-export function parseApolloEventsHtml(html: string): ParsedDropScheduleItem[] {
-  const re =
-    /\{id:"([^"]+)",createdAt:[^,]+,eraId:(null|"[^"]*"),slug:"([^"]+)",name:("(?:[^"\\]|\\.)*"),description:(null|"(?:[^"\\]|\\.)*"),artist:"([^"]+)",eventType:"([^"]+)",twitterUrl:(null|"(?:[^"\\]|\\.)*"),discordUrl:(null|"(?:[^"\\]|\\.)*"),startDate:(null|(?:\$R\[\d+\]=)?new Date\("([^"]+)"\)),endDate:(null|(?:\$R\[\d+\]=)?new Date\("([^"]+)"\))(?:,imageUrl:(null|"(?:[^"\\]|\\.)*"))?/g;
+// Read scalar fields only. Never evaluate serialized JavaScript. Tokenize
+// strings first so embedded punctuation and escaped quotes stay literal.
+function eventObjects(source: string) {
+  const token = /"(?:[^"\\]|\\.)*"|\{|\}|\b[a-zA-Z_][\w$]*\s*(?=:)/g;
+  const stack: Map<string, string>[] = [];
+  const records: Map<string, string>[] = [];
+  const scalar =
+    /\s*:\s*(?:\$R\[\d+\]\s*=\s*)?(?:new\s+Date\(\s*)?("(?:[^"\\]|\\.)*"|null|false|true)/y;
+  for (let m = token.exec(source); m; m = token.exec(source)) {
+    if (m[0] === "{") {
+      stack.push(new Map());
+      continue;
+    }
+    if (m[0] === "}") {
+      const item = stack.pop();
+      if (
+        item?.has("artist") &&
+        (item.has("eventType") || item.has("startDate") || item.has("endDate"))
+      )
+        records.push(item);
+      continue;
+    }
+    const item = stack.at(-1);
+    if (!item) continue;
+    scalar.lastIndex = token.lastIndex;
+    const value = scalar.exec(source);
+    if (!value) continue;
+    item.set(m[0].trim().replace(/^"|"$/g, ""), value[1]!);
+    token.lastIndex = scalar.lastIndex;
+  }
+  if (stack.some((item) => item.has("artist") || item.has("eventType")))
+    return [];
+  return records;
+}
 
-  const bySlug = new Map<string, ParsedDropScheduleItem>();
+function safeUrl(raw: string | null) {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
-  for (const match of html.matchAll(re)) {
-    const slug = (match[3] ?? "").trim();
-    if (!slug || bySlug.has(slug)) continue;
-
-    const rawArtist = (match[6] ?? "").trim().toLowerCase();
-    if (rawArtist !== "triples" && rawArtist !== "artms") continue;
-
-    const name = unescapeJsStringLiteral(match[4]);
-    if (!name) continue;
-
-    const description = unescapeJsStringLiteral(match[5]);
-    const eventType = (match[7] ?? "shop").trim().toLowerCase();
-    const twitterUrl = unescapeJsStringLiteral(match[8]);
-    const startAt = match[11] ? match[11].trim() : null;
-    const endAt = match[13] ? match[13].trim() : null;
-    const imageUrl = unescapeJsStringLiteral(match[14]);
-
-    bySlug.set(slug, {
+export function parseApolloEventsHtml(
+  html: string,
+  target?: DropScheduleArtistId,
+): ParsedDropScheduleItem[] {
+  const items = new Map<string, ParsedDropScheduleItem>();
+  for (const fields of eventObjects(html)) {
+    const field = (key: string) => unescapeJsStringLiteral(fields.get(key));
+    const artistId = field("artist")?.toLowerCase();
+    if (
+      (artistId !== "triples" && artistId !== "artms") ||
+      (target && artistId !== target)
+    )
+      continue;
+    const slug = field("slug"),
+      name = field("name"),
+      eventType = field("eventType")?.toLowerCase();
+    const startAt = field("startDate"),
+      endAt = field("endDate");
+    const cancelled =
+      field("cancelled") === "true" ||
+      field("canceled") === "true" ||
+      /^(cancelled|canceled)$/i.test(field("status") ?? "");
+    if (
+      !slug ||
+      !/^[a-z0-9_-]+$/i.test(slug) ||
+      !name ||
+      !eventType ||
+      (!cancelled && (!fields.has("startDate") || !fields.has("endDate"))) ||
+      [startAt, endAt].some(
+        (d) => d !== null && !Number.isFinite(Date.parse(d)),
+      ) ||
+      (startAt && endAt && Date.parse(endAt) <= Date.parse(startAt))
+    )
+      return [];
+    const key = artistId + "|" + slug;
+    const prior = items.get(key);
+    if (
+      prior &&
+      (prior.startAt !== startAt ||
+        prior.endAt !== endAt ||
+        prior.cancelled !== cancelled)
+    )
+      return [];
+    items.set(key, {
       slug,
-      artistId: rawArtist,
       name,
-      description,
+      artistId,
       eventType,
       startAt,
       endAt,
-      twitterUrl,
-      imageUrl,
+      cancelled,
+      description: field("description"),
+      twitterUrl: safeUrl(field("twitterUrl")),
+      imageUrl: safeUrl(field("imageUrl")),
     });
   }
-
-  return Array.from(bySlug.values());
+  return [...items.values()];
 }
 
 const ACTIVE_TYPE_PRIORITY: Record<string, number> = {
@@ -116,7 +178,9 @@ function typePriority(eventType: string): number {
  * when a specific edition (e.g. `triples-divine02-1st-edition`) for the same season
  * exists in the same schedule bucket.
  */
-function pruneSeasonalUmbrellas<T extends ParsedDropScheduleItem>(items: T[]): T[] {
+function pruneSeasonalUmbrellas<T extends ParsedDropScheduleItem>(
+  items: T[],
+): T[] {
   const nonUmbrellaSlugs = items
     .filter((i) => !i.slug.endsWith("-seasonal"))
     .map((i) => i.slug);
@@ -124,7 +188,9 @@ function pruneSeasonalUmbrellas<T extends ParsedDropScheduleItem>(items: T[]): T
   return items.filter((item) => {
     if (!item.slug.endsWith("-seasonal")) return true;
     const prefix = item.slug.slice(0, -"-seasonal".length) + "-";
-    const hasSpecificEdition = nonUmbrellaSlugs.some((s) => s.startsWith(prefix));
+    const hasSpecificEdition = nonUmbrellaSlugs.some((s) =>
+      s.startsWith(prefix),
+    );
     return !hasSpecificEdition;
   });
 }
@@ -142,6 +208,7 @@ export function classifyDropSchedule(
   const rawPast: DropScheduleEntry[] = [];
 
   for (const item of items) {
+    if (item.cancelled) continue;
     const startMs = item.startAt ? Date.parse(item.startAt) : NaN;
     const endMs = item.endAt ? Date.parse(item.endAt) : NaN;
     const hasStart = !Number.isNaN(startMs);
@@ -232,7 +299,9 @@ export function formatDropCountdown(
       ? `${hours}h ${pad(mins)}m ${pad(secs)}s`
       : `${hours}h ${pad(mins)}m`;
   }
-  return options?.includeSeconds ? `${mins}m ${pad(secs)}s` : `${Math.max(1, mins)}m`;
+  return options?.includeSeconds
+    ? `${mins}m ${pad(secs)}s`
+    : `${Math.max(1, mins)}m`;
 }
 
 const SHORT_MONTHS = [
@@ -267,7 +336,9 @@ export function formatDropWindow(
   endAt: string | null,
   nowMs?: number,
 ): string {
-  const refYear = nowMs ? new Date(nowMs).getUTCFullYear() : new Date().getUTCFullYear();
+  const refYear = nowMs
+    ? new Date(nowMs).getUTCFullYear()
+    : new Date().getUTCFullYear();
   const sDate = startAt ? new Date(startAt) : null;
   const eDate = endAt ? new Date(endAt) : null;
   const sValid = sDate && !Number.isNaN(sDate.getTime());

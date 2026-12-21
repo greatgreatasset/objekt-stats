@@ -15,6 +15,7 @@ import {
   GRAVITY_CONTRACTS,
   shortenAddress,
 } from "@objekt-stats/stats";
+import { historicalGravityNote } from "../../lib/gravity-history";
 import { getGravityDetail } from "../../lib/server/gravity-queries";
 
 export const Route = createFileRoute("/gravity/$gravityId")({
@@ -39,7 +40,7 @@ export const Route = createFileRoute("/gravity/$gravityId")({
     const artistName = loaderData?.artist?.name ?? "tripleS";
     const totalComo = loaderData?.selectedPoll?.totalComo ?? 0;
     const title = `${gTitle} — ${artistName} Gravity Stats — Objekt Stats`;
-    const desc = `${totalComo.toLocaleString()} COMO burned in ${gTitle}: candidate breakdown, 1-wallet-1-vote vs. COMO comparison, whale concentration, vote velocity timeline, and top voters.`;
+    const desc = `${totalComo.toLocaleString()} COMO burned in ${gTitle}: candidate breakdown, unique supporters per candidate vs. COMO comparison, whale concentration, vote velocity timeline, and top voters.`;
     return {
       meta: [
         { title },
@@ -91,6 +92,7 @@ function formatTimeShort(iso: string): string {
 }
 
 function explorerContractUrl(chain: string, artistId: string): string {
+  if (chain === "base") return `https://basescan.org/address/${GRAVITY_CONTRACTS.BASE_GRAVITY}`;
   if (chain === "abstract") {
     return `https://abscan.org/address/${GRAVITY_CONTRACTS.ABSTRACT_GRAVITY}`;
   }
@@ -102,6 +104,7 @@ function explorerContractUrl(chain: string, artistId: string): string {
 }
 
 function explorerTxUrl(chain: string, txHash: string): string {
+  if (chain === "base") return `https://basescan.org/tx/${txHash}`;
   return chain === "polygon"
     ? `https://polygonscan.com/tx/${txHash}`
     : `https://abscan.org/tx/${txHash}`;
@@ -147,6 +150,7 @@ function GravityDetailPage() {
     nextGravity,
   } = data;
 
+  const historicalNote = selectedPoll ? historicalGravityNote(selectedPoll, polls) : null;
   const isArtms = gravity.artistId === "artms";
   const artistQuery = isArtms ? { artist: "artms" as const } : undefined;
   const apolloArtistSlug = isArtms ? "artms" : "tripleS";
@@ -260,6 +264,7 @@ function GravityDetailPage() {
           {gravity.bannerImageUrl && (
             <img
               src={gravity.bannerImageUrl}
+              onError={event => { event.currentTarget.hidden = true; }}
               alt={gravity.title}
               className="h-28 w-full sm:w-44 rounded-lg object-cover border border-zinc-800 shrink-0"
             />
@@ -318,7 +323,7 @@ function GravityDetailPage() {
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-zinc-400 hover:text-white transition-colors"
               >
-                {gravity.chain === "abstract" ? "Abscan" : "Polygonscan"}
+                {gravity.chain === "base" ? "Basescan" : gravity.chain === "abstract" ? "Abscan" : "Polygonscan"}
                 <ExternalLink className="h-3 w-3" />
               </a>
               <a
@@ -371,33 +376,35 @@ function GravityDetailPage() {
 
       {selectedPoll && (
         <>
-          {/* Whale Flip Callout Banner */}
+          <div className="space-y-1 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-300">
+            <p className={selectedPoll.finalized ? "text-emerald-300" : "text-amber-300"}>
+              {selectedPoll.finalized ? "Reconciled" : "Partial coverage · result unverified"}
+              {" · "}{selectedPoll.totalComo.toLocaleString()} indexed COMO · {selectedPoll.revealedComo.toLocaleString()} revealed
+              {" · "}{selectedPoll.officialTotalComo?.toLocaleString() ?? "Unknown"} {historicalNote ? "event total" : "official"}
+            </p>
+            {historicalNote && <p>{historicalNote}</p>}
+            <p>Each wallet counts once for every candidate it supports. Shares use the sum of these counts.
+              Ties share a rank and have no sole leader.
+              {selectedPoll.finalized && selectedPoll.comoWinnerCandidateId === null && " Tied on COMO."}
+              {selectedPoll.finalized && selectedPoll.voterWinnerCandidateId === null && " Tied on supporters."}
+            </p>
+          </div>
           {selectedPoll.flippedByWhales && comoWinner && voterWinner && (
             <div className="rounded-xl border border-rose-500/35 bg-rose-950/20 p-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-xs font-semibold text-rose-300">
                   <Sparkles className="h-4 w-4" />
-                  WHALE FLIP — 1-Wallet-1-Vote Disagreed with COMO Outcome
+                  Different leaders by COMO and supporters
                 </div>
                 <p className="text-xs text-zinc-300">
-                  More individual wallets voted for{" "}
-                  <span className="font-semibold text-sky-300">
-                    {voterWinner.title}
-                  </span>{" "}
-                  ({voterWinner.uniqueVoters.toLocaleString()} voters vs.{" "}
-                  {comoWinner.uniqueVoters.toLocaleString()}), but heavier COMO
-                  voters pushed{" "}
-                  <span className="font-semibold text-amber-300">
-                    {comoWinner.title}
-                  </span>{" "}
-                  to #1 ({comoWinner.comoAmount.toLocaleString()} vs.{" "}
-                  {voterWinner.comoAmount.toLocaleString()} COMO).
+                  {voterWinner.title} had {voterWinner.uniqueVoters.toLocaleString()} unique supporters.
+                  {" "}{comoWinner.title} led with {comoWinner.comoAmount.toLocaleString()} COMO.
                 </p>
               </div>
               {selectedPoll.decisiveTopVoters !== null && (
                 <div className="shrink-0 rounded-lg border border-rose-500/30 bg-[#0d0d10] px-3 py-2 text-right font-mono">
                   <div className="text-[10px] text-zinc-500 uppercase">
-                    Decisive Whales
+                    Wallets exceeding the margin
                   </div>
                   <div className="text-sm font-bold text-rose-300">
                     Top {selectedPoll.decisiveTopVoters}{" "}
@@ -476,13 +483,13 @@ function GravityDetailPage() {
             </div>
           </section>
 
-          {/* Candidate Standings: COMO Share vs. 1-Wallet-1-Vote Share */}
+          {/* Candidate Standings: COMO Share vs. supporter share */}
           <section className="rounded-xl border border-zinc-800/90 bg-[#111114] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                   <Scale className="h-4 w-4 text-sky-400" />
-                  Candidate Standings — COMO Weight vs. Unique Voters
+                  Candidate Standings — COMO vs. unique supporters per candidate
                 </h2>
                 <p className="text-xs text-zinc-400 mt-0.5">
                   {selectedPoll.revealedVotes > 0 ? (
@@ -498,7 +505,7 @@ function GravityDetailPage() {
                             +{selectedPoll.winningMarginComo.toLocaleString()}{" "}
                             COMO ({selectedPoll.winningMarginPct.toFixed(2)}%)
                           </span>{" "}
-                          — decided by top{" "}
+                          — margin exceeded by top{" "}
                           <span className="font-mono text-amber-300">
                             {selectedPoll.decisiveTopVoters}
                           </span>{" "}
@@ -536,7 +543,7 @@ function GravityDetailPage() {
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  By Unique Voters
+                  By supporters
                 </button>
               </div>
             </div>
@@ -602,7 +609,7 @@ function GravityDetailPage() {
                               c.candidateId &&
                               selectedPoll.flippedByWhales && (
                                 <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-mono text-sky-300">
-                                  #1 BY VOTERS
+                                  #1 BY SUPPORTERS
                                 </span>
                               )}
                             {rankDiff !== 0 && c.comoAmount > 0 && (
@@ -614,8 +621,8 @@ function GravityDetailPage() {
                                 }`}
                               >
                                 {rankDiff > 0
-                                  ? `↑${rankDiff} whale-boosted`
-                                  : `↓${Math.abs(rankDiff)} grassroots`}
+                                  ? `↑${rankDiff} by COMO`
+                                  : `↓${Math.abs(rankDiff)} by COMO`}
                               </span>
                             )}
                           </div>
@@ -647,13 +654,13 @@ function GravityDetailPage() {
                             </span>
                           </div>
                           <div className="text-[10px] text-zinc-500">
-                            voters · rank #{c.voterRank || "—"}
+                            supporters · rank #{c.voterRank || "—"}
                           </div>
                         </div>
                       </div>
                     </div>
 
-                    {/* Dual Comparison Bars: Top = COMO %, Bottom = Unique Voter % */}
+                    {/* Dual Comparison Bars: Top = COMO %, Bottom = supporter % */}
                     <div className="mt-2.5 space-y-1">
                       <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
                         <div

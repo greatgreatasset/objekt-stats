@@ -1,13 +1,15 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { prepareExportDirectory, verifyBaseCoverage, verifyBaseSpins, writeBasePart } from "./shadow-import.js";
+import { rejectOverlappingExport } from "./history-shadow.js";
 import { DatabaseSync } from "node:sqlite";
 import { loadCurationData } from "@objekt-stats/db/curation-loader";
 import {
   APOLLO_BASE_URL,
   classifyApolloProvenance,
-  classifySpinOutputClass,
+  isSpinOutput,
+  BASE_SPIN_WINDOW_SECONDS,
+  seasonalFcoEdition,
   makeApolloDropKey,
-  shortenAddress,
   toApolloSlug,
   type ApolloMetadataApiResponse,
   type ProvenanceClass,
@@ -69,7 +71,7 @@ async function hydrateSpinMetadataFromLegacyAndCosmo(
          FROM raw_spins rs
          LEFT JOIN token_collections tc ON tc.token_id = rs.token_id
          LEFT JOIN missing_metadata mm ON mm.token_id = rs.token_id
-         WHERE tc.token_id IS NULL AND mm.token_id IS NULL`,
+         WHERE tc.token_id IS NULL AND COALESCE(unixepoch(mm.checked_at), 0) <= unixepoch() - 3600`,
       )
       .all() as Array<{ token_id: number }>
   ).map((r) => r.token_id);
@@ -262,6 +264,52 @@ async function fetchApolloMetadata(
   }
 }
 
+// Same 90-second, one-input / one-output heuristic as the live Worker.
+// These are probable rewards, never evidence of payment.
+export function findBaseSpinRewards(db: DatabaseSync) {
+  const inputs = new Map<string, number[]>();
+  for (const spin of db.prepare(
+    `SELECT b.wallet, s.spun_at, c.artist_id FROM raw_spins s
+     JOIN base_spin_senders b USING (tx_hash, log_index)
+     JOIN token_collections t ON t.token_id = s.token_id
+     JOIN collection_catalog c USING (col_id)
+     WHERE s.chain = 'base' ORDER BY s.spun_at, s.block_number, s.log_index`,
+  ).iterate() as Iterable<{ wallet: string; spun_at: string; artist_id: string }>) {
+    const key = `${spin.artist_id}|${spin.wallet.toLowerCase()}`;
+    const times = inputs.get(key) ?? [];
+    times.push(Date.parse(spin.spun_at));
+    inputs.set(key, times);
+  }
+  const rewards = new Set<number>();
+  if (!inputs.size) return rewards;
+  for (const mint of db.prepare(
+    `WITH mints AS (
+       SELECT token_id, minter, minted_at, block_number, COUNT(*) OVER (PARTITION BY tx_hash, minter) AS copies
+       FROM raw_mints WHERE chain = 'base'
+     )
+     SELECT m.*, c.artist_id, c.objekt_class AS objektClass, c.collection_no AS collectionNo,
+            c.on_offline AS onOffline FROM mints m JOIN token_collections t USING (token_id)
+     JOIN collection_catalog c USING (col_id)
+     WHERE m.copies = 1 AND c.artist_id IN ('triples', 'artms')
+       AND c.objekt_class IN ('First', 'Special', 'Premier')
+     ORDER BY m.minted_at, m.block_number, m.token_id`,
+  ).iterate() as Iterable<{
+    token_id: number; minter: string; minted_at: string; artist_id: string;
+    objektClass: string; collectionNo: string; onOffline: string;
+  }>) {
+    if (!isSpinOutput(mint)) continue;
+    const times = inputs.get(`${mint.artist_id}|${mint.minter.toLowerCase()}`);
+    if (!times?.length) continue;
+    const at = Date.parse(mint.minted_at);
+    while (times.length && at - times[0]! > BASE_SPIN_WINDOW_SECONDS * 1000) times.shift();
+    if (times.length && at >= times[0]!) {
+      times.shift();
+      rewards.add(mint.token_id);
+    }
+  }
+  return rewards;
+}
+
 export async function emitBaseBackfillSql(options: {
   baseDbPath: string;
   legacyDbPath: string;
@@ -277,8 +325,11 @@ export async function emitBaseBackfillSql(options: {
     isSoloOrCollision?: boolean;
   }>;
 }) {
+  rejectOverlappingExport({ legacy: options.legacyDbPath, base: options.baseDbPath });
+  prepareExportDirectory(options.outDir);
   const store = new IndexerStore(options.baseDbPath);
   try {
+    const { syncedToBlock, syncedMaxTs, count } = verifyBaseCoverage(store);
     const curation = loadCurationData(options.dataRoot);
     const memberLookup = new Map<string, string>();
     const codeLookup = new Map<string, string>();
@@ -302,24 +353,8 @@ export async function emitBaseBackfillSql(options: {
 
     // 1. Hydrate spin token metadata so every Base spin updates collections.spun_count & outcomes
     await hydrateSpinMetadataFromLegacyAndCosmo(store, options.legacyDbPath);
+    verifyBaseSpins(store, syncedToBlock);
 
-    // 2. Summarize Base synced block head & total resolved mints
-    const rangeMeta = store.db
-      .prepare(
-        `SELECT MAX(to_block) AS max_synced_block FROM synced_ranges WHERE chain = 'base' AND kind = 'mints'`,
-      )
-      .get() as { max_synced_block: number | null };
-    const mintStats = store.db
-      .prepare(
-        `SELECT COUNT(*) AS cnt, MAX(block_number) AS max_b, MAX(minted_at) AS max_ts FROM raw_mints WHERE chain = 'base'`,
-      )
-      .get() as { cnt: number; max_b: number | null; max_ts: string | null };
-
-    const syncedToBlock = Math.max(
-      rangeMeta.max_synced_block ?? 0,
-      mintStats.max_b ?? 0,
-    );
-    const syncedMaxTs = mintStats.max_ts ?? new Date().toISOString();
     const nowIso = new Date().toISOString();
 
     // 3. Per-collection mint & spin aggregates for tripleS & ARTMS
@@ -510,52 +545,7 @@ export async function emitBaseBackfillSql(options: {
       }
     }
 
-    // 5. Pair 90s Base Spins -> Reward Mints (exact same logic as live-leaderboards-spins.ts)
-    const txWalletMintCounts = new Map<string, number>();
-    const txCountRows = store.db
-      .prepare(
-        `SELECT tx_hash, minter, COUNT(*) AS cnt FROM raw_mints WHERE chain = 'base' GROUP BY tx_hash, minter`,
-      )
-      .all() as Array<{ tx_hash: string; minter: string; cnt: number }>;
-    for (const r of txCountRows) {
-      txWalletMintCounts.set(`${r.tx_hash}|${r.minter}`, r.cnt);
-    }
-
-    // Load tracked candidate mints & spins for 90s pairing
-    const allBaseSpins = store.db
-      .prepare(
-        `SELECT rs.tx_hash, rs.log_index, rs.token_id, rs.spun_at,
-                cc.artist_id, cc.collection_id, cc.raw_member, cc.objekt_class,
-                cc.season, cc.collection_no, cc.image_url
-         FROM raw_spins rs
-         JOIN token_collections tc ON tc.token_id = rs.token_id
-         JOIN collection_catalog cc ON cc.col_id = tc.col_id
-         WHERE rs.chain = 'base' AND cc.artist_id IN ('triples', 'artms')
-         ORDER BY rs.spun_at ASC`,
-      )
-      .all() as Array<{
-      tx_hash: string;
-      log_index: number;
-      token_id: number;
-      spun_at: string;
-      artist_id: string;
-      collection_id: string;
-      raw_member: string;
-      objekt_class: string;
-      season: string;
-      collection_no: string;
-      image_url: string;
-    }>;
-
-    // Notice raw_spins doesn't store sender wallet directly in store.ts, so identify spin rewards
-    // conservatively only via exact 1-card FCO/SCO/Premier mints in Active seasons when needed?
-    // Wait: we have raw_mints.tx_hash & minter; spin_count on collections is exact regardless of wallet pairing!
-    // Check if any Base spin outcomes need wallet pairing: since raw_spins omits sender wallet,
-    // leave spin_outcome_stats untouched (only collections.spun_count & collection_daily_mints.spin_count are exact!).
-    void allBaseSpins;
-    void classifySpinOutputClass;
-    void shortenAddress;
-    void txWalletMintCounts;
+    const pairedRewards = findBaseSpinRewards(store.db);
 
     // 6. Daily mints & daily spins
     const dailyMintRows = store.db
@@ -636,7 +626,7 @@ export async function emitBaseBackfillSql(options: {
     >();
 
     const allTrackedMintsStmt = store.db.prepare(
-      `SELECT rm.minter, rm.minted_at,
+    `SELECT rm.token_id, rm.minter, rm.minted_at,
               cc.artist_id, cc.raw_member, cc.season, cc.objekt_class,
               cc.collection_no, cc.on_offline
        FROM raw_mints rm
@@ -645,9 +635,9 @@ export async function emitBaseBackfillSql(options: {
        WHERE rm.chain = 'base' AND cc.artist_id IN ('triples', 'artms')`,
     );
 
-    const ACTIVE_LEADERBOARD_SEASONS = new Set(["triples|Divine02", "artms|Atom02"]);
 
     for (const row of allTrackedMintsStmt.iterate() as Iterable<{
+      token_id: number;
       minter: string;
       minted_at: string;
       artist_id: string;
@@ -691,8 +681,8 @@ export async function emitBaseBackfillSql(options: {
         }
       }
 
-      // Seasonal wallet leaderboard for active seasons (Divine02 tripleS / Atom02 ARTMS)
-      if (ACTIVE_LEADERBOARD_SEASONS.has(`${row.artist_id}|${row.season}`)) {
+      // Compute Base contributions for every season present in the shadow input.
+      if (!pairedRewards.has(row.token_id)) {
         const apSlug = toApolloSlug(row.season, row.raw_member, row.collection_no);
         const dk = makeApolloDropKey(row.artist_id, row.season, row.collection_no);
         const ap = apolloBySlug.get(apSlug) ?? apolloByDrop.get(dk);
@@ -710,8 +700,9 @@ export async function emitBaseBackfillSql(options: {
           row.objekt_class === "Zero" ||
           colUpper === "402Z" ||
           colUpper === "602Z" ||
-          isFree ||
-          isPassPlus;
+          (seasonalFcoEdition({
+            objektClass: row.objekt_class, collectionNo: row.collection_no, onOffline: row.on_offline,
+          }) === null && (isFree || isPassPlus));
 
         if (isGridSco || !isExcluded) {
           for (const memId of memberIds) {
@@ -735,24 +726,15 @@ export async function emitBaseBackfillSql(options: {
       }
     }
 
-    // 8. Last 10,000 Base tokenIds near syncedToBlock for processed_live_mints overlap safety
-    const tailTokens = (
-      store.db
-        .prepare(
-          `SELECT token_id FROM raw_mints WHERE chain = 'base' ORDER BY block_number DESC, token_id DESC LIMIT 10000`,
-        )
-        .all() as Array<{ token_id: number }>
-    ).map((r) => r.token_id);
-
-    // 9. Write clean chunked SQL files
-    rmSync(options.outDir, { recursive: true, force: true });
-    mkdirSync(options.outDir, { recursive: true });
-
+    // Only generate a shadow comparison. There is no verified cutover block
+    // for Gravity or spin outcomes, so this export must not write live cursors.
+    const runId = randomUUID();
     const writtenFiles: string[] = [];
-
-    // File 01: collections, collection_daily_mints, apollo cache, processed_live_mints, sync_state
+    const writePart = (name: string, lines: string[]) => {
+      writtenFiles.push(writeBasePart(options.outDir, name, runId, writtenFiles.length + 1, lines));
+    };
     const coreLines: string[] = [
-      `-- Base backfill (blocks 67373256..${syncedToBlock}, ${mintStats.cnt} total Base mints, generated ${nowIso})`,
+      `-- Base backfill (blocks 67373256..${syncedToBlock}, ${count} total Base mints, generated ${nowIso})`,
     ];
 
     for (const c of colMintRows) {
@@ -807,28 +789,7 @@ export async function emitBaseBackfillSql(options: {
       }
     }
 
-    // Tail processed_live_mints for clean handoff to live cron
-    for (let i = 0; i < tailTokens.length; i += 200) {
-      const vals = tailTokens
-        .slice(i, i + 200)
-        .map((id) => `(${id}, ${sqlStr(nowIso)})`)
-        .join(", ");
-      coreLines.push(
-        `INSERT OR IGNORE INTO processed_live_mints (token_id, synced_at) VALUES ${vals};`,
-      );
-    }
-
-    // Base sync_state cursors (mints + gravity; verified zero real Gravity votes between 67373256 and head)
-    coreLines.push(
-      `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at) VALUES ('base', ${syncedToBlock}, ${sqlStr(syncedMaxTs)}, ${mintStats.cnt}, ${sqlStr(nowIso)}) ON CONFLICT(chain) DO UPDATE SET last_indexed_block = MAX(sync_state.last_indexed_block, excluded.last_indexed_block), last_indexed_timestamp = excluded.last_indexed_timestamp, total_tokens_indexed = MAX(sync_state.total_tokens_indexed, excluded.total_tokens_indexed), updated_at = excluded.updated_at;`,
-    );
-    coreLines.push(
-      `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at) VALUES ('base_gravity', ${syncedToBlock}, ${sqlStr(syncedMaxTs)}, 0, ${sqlStr(nowIso)}) ON CONFLICT(chain) DO UPDATE SET last_indexed_block = MAX(sync_state.last_indexed_block, excluded.last_indexed_block), last_indexed_timestamp = excluded.last_indexed_timestamp, updated_at = excluded.updated_at;`,
-    );
-
-    const corePath = resolve(options.outDir, "01-base-core.sql");
-    writeFileSync(corePath, coreLines.join("\n") + "\n", "utf8");
-    writtenFiles.push(corePath);
+    writePart("base-core", coreLines);
 
     // Chunked live_round_buyers files (max ~2,000 rows per file so remote D1 executes cleanly)
     const rbEntries = Array.from(roundBuyerMap.values());
@@ -849,9 +810,7 @@ export async function emitBaseBackfillSql(options: {
           `INSERT INTO live_round_buyers (round_slug, member_id, wallet, mint_count, last_mint_at) VALUES ${vals} ON CONFLICT(round_slug, member_id, wallet) DO UPDATE SET mint_count = live_round_buyers.mint_count + excluded.mint_count, last_mint_at = MAX(live_round_buyers.last_mint_at, excluded.last_mint_at);`,
         );
       }
-      const p = resolve(options.outDir, `02-round-buyers-${partIdx}.sql`);
-      writeFileSync(p, lines.join("\n") + "\n", "utf8");
-      writtenFiles.push(p);
+      writePart(`round-buyers-${partIdx}`, lines);
     }
 
     // Chunked seasonal_wallet_leaderboard files
@@ -872,15 +831,13 @@ export async function emitBaseBackfillSql(options: {
           `INSERT INTO seasonal_wallet_leaderboard (artist_id, season, member_id, wallet, objekt_count, grid_count, updated_at) VALUES ${vals} ON CONFLICT(artist_id, season, member_id, wallet) DO UPDATE SET objekt_count = seasonal_wallet_leaderboard.objekt_count + excluded.objekt_count, grid_count = seasonal_wallet_leaderboard.grid_count + excluded.grid_count, updated_at = excluded.updated_at;`,
         );
       }
-      const p = resolve(options.outDir, `03-seasonal-wallets-${partIdx}.sql`);
-      writeFileSync(p, lines.join("\n") + "\n", "utf8");
-      writtenFiles.push(p);
+      writePart(`seasonal-wallets-${partIdx}`, lines);
     }
 
     const summary = {
       syncedToBlock,
       syncedMaxTs,
-      totalBaseMints: mintStats.cnt,
+      totalBaseMints: count,
       trackedCollections: colMintRows.length,
       trackedSpunCollections: colSpinRows.length,
       apolloFetched: apolloColRows.length,

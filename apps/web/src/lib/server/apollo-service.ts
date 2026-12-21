@@ -1,3 +1,4 @@
+import { leaseFence } from "./live-lease";
 import { inArray } from "drizzle-orm";
 import {
   apolloCollectionCache,
@@ -18,6 +19,8 @@ import {
 const APOLLO_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export interface ApolloEnrichTarget {
+  collectionOnly?: boolean;
+  collectionSlug?: string;
   apolloSlug: string;
   dropKey: string;
   artistId: string;
@@ -130,7 +133,10 @@ export async function readCachedApolloCollections(
         const stats = rowToCollectionStats(r);
         found[r.apolloSlug] = stats;
         const fetchedMs = Date.parse(r.fetchedAt);
-        if (!Number.isNaN(fetchedMs) && nowMs - fetchedMs < APOLLO_CACHE_TTL_MS) {
+        if (
+          !Number.isNaN(fetchedMs) &&
+          nowMs - fetchedMs < APOLLO_CACHE_TTL_MS
+        ) {
           freshSet.add(r.apolloSlug);
         }
       }
@@ -166,14 +172,14 @@ async function fetchSingleApolloMetadata(
 
 /**
  * Read-through D1 cache wrapper around `https://apollo.cafe/api/objekts/metadata/{slug}`.
- * Respectfully caps external requests per call (`maxFetch`), fetches in small waves,
- * persists both per-collection supply/market stats and drop-level provenance in D1.
+ * Respectfully caps external requests per call (`maxFetch`), fetches in small waves.
+ * Only scheduled sync can publish provenance or change the evidence cache.
  */
 export async function enrichApolloCollectionsWithCache(
   db: AppDatabase,
-  rawD1: D1Database,
   targets: ApolloEnrichTarget[],
   maxFetch = 15,
+  writer?: { db: D1Database; owner: string },
 ): Promise<{
   collections: Record<string, ApolloCollectionStats>;
   newDrops: Record<string, ApolloDropProvenance>;
@@ -205,6 +211,7 @@ export async function enrichApolloCollectionsWithCache(
   const staleSet = new Set(baseStaleOrMissing);
   for (const [slug, t] of targetBySlug.entries()) {
     const cached = found[slug];
+    if (writer) staleSet.add(slug);
     if (
       cached &&
       t.minExpectedCopies !== undefined &&
@@ -212,7 +219,10 @@ export async function enrichApolloCollectionsWithCache(
       cached.totalCopies < t.minExpectedCopies
     ) {
       const fetchedMs = cached.fetchedAt ? Date.parse(cached.fetchedAt) : NaN;
-      if (Number.isNaN(fetchedMs) || nowMs - fetchedMs >= MIN_STALE_REFRESH_COOLDOWN_MS) {
+      if (
+        Number.isNaN(fetchedMs) ||
+        nowMs - fetchedMs >= MIN_STALE_REFRESH_COOLDOWN_MS
+      ) {
         staleSet.add(slug);
       }
     }
@@ -247,13 +257,46 @@ export async function enrichApolloCollectionsWithCache(
     );
 
     for (const { slug, payload } of waveRes) {
-      if (!payload) continue;
+      if (
+        !payload ||
+        (payload.data?.collectionId && payload.data.collectionId !== slug)
+      )
+        continue;
+      if (writer && payload.data?.collectionId !== slug) continue;
       const t = targetBySlug.get(slug)!;
       const ev = payload.data?.event ?? null;
-      const desc = payload.data?.description?.trim() || null;
       const era = ev?.era ?? null;
-      const dropKey =
-        t.dropKey || makeApolloDropKey(t.artistId, t.season, t.collectionNo);
+      if (
+        [
+          payload.data?.description,
+          ev?.slug,
+          ev?.name,
+          ev?.eventType,
+          ev?.description,
+          ev?.twitterUrl,
+          era?.slug,
+          era?.name,
+          era?.imageUrl,
+          era?.spotifyAlbumArt,
+          payload.priceStats?.updatedAt,
+        ].some(
+          (v) => v != null && (typeof v !== "string" || v.length > 8192),
+        ) ||
+        [
+          payload.total,
+          payload.transferable,
+          payload.percentage,
+          payload.priceStats?.medianPriceUsd,
+          payload.priceStats?.minPriceUsd,
+          payload.priceStats?.maxPriceUsd,
+          payload.priceStats?.listingCount,
+        ].some((v) => v != null && (!Number.isFinite(v) || v < 0))
+      )
+        continue;
+      const desc = payload.data?.description?.trim() || null;
+      if (writer && !desc && !ev?.slug?.trim() && !ev?.name?.trim()) continue;
+      if (ev?.slug && !/^[a-z0-9][a-z0-9_-]*$/i.test(ev.slug)) continue;
+      const dropKey = makeApolloDropKey(t.artistId, t.season, t.collectionNo);
 
       const colStats: ApolloCollectionStats = {
         apolloSlug: slug,
@@ -282,10 +325,11 @@ export async function enrichApolloCollectionsWithCache(
       found[slug] = colStats;
       newlyFetchedCols.push(colStats);
 
-      if ((desc || ev) && !seenDropKeys.has(dropKey)) {
+      if (!t.collectionOnly && (desc || ev) && !seenDropKeys.has(dropKey)) {
         seenDropKeys.add(dropKey);
         const onOffline: "online" | "offline" =
-          t.onOffline ?? (t.collectionNo.toUpperCase().endsWith("A") ? "offline" : "online");
+          t.onOffline ??
+          (t.collectionNo.toUpperCase().endsWith("A") ? "offline" : "online");
         const classified = classifyApolloProvenance({
           artistId: t.artistId,
           season: t.season,
@@ -323,82 +367,105 @@ export async function enrichApolloCollectionsWithCache(
     }
   }
 
-  // Persist to D1 cache in one batch
-  const newDropsRecord: Record<string, ApolloDropProvenance> = {};
-  if (newlyFetchedCols.length > 0 || newlyFetchedDrops.length > 0) {
-    try {
-      const batch: D1PreparedStatement[] = [];
-      const colStmt = rawD1.prepare(
-        `INSERT OR REPLACE INTO apollo_collection_cache
+  const newDropsRecord = Object.fromEntries(
+    newlyFetchedDrops.map((d) => [d.dropKey, d]),
+  );
+  if (writer && toFetch.length) {
+    const rawD1 = writer.db;
+    const batch = [leaseFence(rawD1, writer.owner)];
+    for (const slug of toFetch) {
+      const t = targetBySlug.get(slug)!;
+      if (!t.collectionSlug) throw Error("Missing release review target");
+      const fresh = newlyFetchedCols.find((c) => c.apolloSlug === slug);
+      batch.push(
+        fresh
+          ? rawD1
+              .prepare(
+                `UPDATE release_reviews SET checked_at=unixepoch(),last_error=NULL,
+              attempts=0,retry_at=unixepoch()+?,dirty=1 WHERE collection_slug=?`,
+              )
+              .bind(fresh.eventSlug ? 86400 : 3600, t.collectionSlug)
+          : rawD1
+              .prepare(
+                `UPDATE release_reviews SET checked_at=unixepoch(),last_error='unavailable_or_invalid',
+              retry_at=unixepoch()+CASE WHEN attempts=0 THEN 0 ELSE 60*(1 << min(8,attempts-1)) END,
+              attempts=attempts+1 WHERE collection_slug=?`,
+              )
+              .bind(t.collectionSlug),
+      );
+    }
+    const colStmt = rawD1.prepare(
+      `INSERT OR REPLACE INTO apollo_collection_cache
           (apollo_slug, drop_key, total_copies, transferable_copies, transferable_pct, unobtainable, description, event_slug, event_name, event_type, event_description, twitter_url, era_slug, era_name, era_image_url, median_price_usd, min_price_usd, max_price_usd, listing_count, price_updated_at, fetched_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const c of newlyFetchedCols) {
+      batch.push(
+        colStmt.bind(
+          c.apolloSlug,
+          c.dropKey,
+          c.totalCopies,
+          c.transferableCopies,
+          c.transferablePct,
+          c.unobtainable ? 1 : 0,
+          c.description,
+          c.eventSlug,
+          c.eventName,
+          c.eventType,
+          c.eventDescription,
+          c.twitterUrl,
+          c.eraSlug,
+          c.eraName,
+          c.eraImageUrl,
+          c.medianPriceUsd,
+          c.minPriceUsd,
+          c.maxPriceUsd,
+          c.listingCount,
+          c.priceUpdatedAt,
+          c.fetchedAt ?? now,
+        ),
       );
-      for (const c of newlyFetchedCols) {
-        batch.push(
-          colStmt.bind(
-            c.apolloSlug,
-            c.dropKey,
-            c.totalCopies,
-            c.transferableCopies,
-            c.transferablePct,
-            c.unobtainable ? 1 : 0,
-            c.description,
-            c.eventSlug,
-            c.eventName,
-            c.eventType,
-            c.eventDescription,
-            c.twitterUrl,
-            c.eraSlug,
-            c.eraName,
-            c.eraImageUrl,
-            c.medianPriceUsd,
-            c.minPriceUsd,
-            c.maxPriceUsd,
-            c.listingCount,
-            c.priceUpdatedAt,
-            c.fetchedAt ?? now,
-          ),
-        );
-      }
-
-      const dropStmt = rawD1.prepare(
-        `INSERT OR REPLACE INTO apollo_drop_metadata
-          (drop_key, sample_apollo_slug, artist_id, season, collection_no, description, event_slug, event_name, event_type, event_description, twitter_url, era_slug, era_name, era_image_url, provenance_class, pass_billing_month, pass_billing_label, is_free_distribution, fetched_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const d of newlyFetchedDrops) {
-        newDropsRecord[d.dropKey] = d;
-        batch.push(
-          dropStmt.bind(
-            d.dropKey,
-            d.sampleApolloSlug,
-            d.artistId,
-            d.season,
-            d.collectionNo,
-            d.description,
-            d.eventSlug,
-            d.eventName,
-            d.eventType,
-            d.eventDescription,
-            d.twitterUrl,
-            d.eraSlug,
-            d.eraName,
-            d.eraImageUrl,
-            d.provenanceClass,
-            d.passBillingMonth,
-            d.passBillingLabel,
-            d.isFreeDistribution ? 1 : 0,
-            d.fetchedAt ?? now,
-          ),
-        );
-      }
-
-      if (batch.length > 0) {
-        await rawD1.batch(batch);
-      }
-    } catch {
-      // Non-fatal if cache tables are migrating
     }
+
+    const dropStmt = rawD1.prepare(
+      `INSERT INTO apollo_drop_metadata
+          (drop_key, sample_apollo_slug, artist_id, season, collection_no, description, event_slug, event_name, event_type, event_description, twitter_url, era_slug, era_name, era_image_url, provenance_class, pass_billing_month, pass_billing_label, is_free_distribution, fetched_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(drop_key) DO UPDATE SET
+           description=excluded.description,event_slug=excluded.event_slug,event_name=excluded.event_name,
+           event_type=excluded.event_type,event_description=excluded.event_description,twitter_url=excluded.twitter_url,
+           era_slug=excluded.era_slug,era_name=excluded.era_name,era_image_url=excluded.era_image_url,
+           provenance_class=excluded.provenance_class,pass_billing_month=excluded.pass_billing_month,
+           pass_billing_label=excluded.pass_billing_label,is_free_distribution=excluded.is_free_distribution,
+           fetched_at=excluded.fetched_at WHERE sample_apollo_slug=excluded.sample_apollo_slug`,
+    );
+    for (const d of newlyFetchedDrops) {
+      batch.push(
+        dropStmt.bind(
+          d.dropKey,
+          d.sampleApolloSlug,
+          d.artistId,
+          d.season,
+          d.collectionNo,
+          d.description,
+          d.eventSlug,
+          d.eventName,
+          d.eventType,
+          d.eventDescription,
+          d.twitterUrl,
+          d.eraSlug,
+          d.eraName,
+          d.eraImageUrl,
+          d.provenanceClass,
+          d.passBillingMonth,
+          d.passBillingLabel,
+          d.isFreeDistribution ? 1 : 0,
+          d.fetchedAt ?? now,
+        ),
+      );
+    }
+
+    await rawD1.batch(batch);
   }
 
   return {
@@ -408,7 +475,36 @@ export async function enrichApolloCollectionsWithCache(
   };
 }
 
-export interface RoundApolloSupplySummary {
+// Each card has one vote. Listing-level prices are unavailable.
+export function cardPrices(
+  rows: Array<
+    Pick<
+      ApolloCollectionStats,
+      "medianPriceUsd" | "priceUpdatedAt" | "fetchedAt"
+    >
+  >,
+) {
+  const priced = rows.filter(
+    (r) => Number.isFinite(r.medianPriceUsd) && (r.medianPriceUsd ?? 0) > 0,
+  );
+  const prices = priced.map((r) => r.medianPriceUsd!).sort((a, b) => a - b);
+  const middle = Math.floor(prices.length / 2);
+  const oldest = (key: "priceUpdatedAt" | "fetchedAt") => {
+    const times = priced.map((r) => Date.parse(r[key] ?? ""));
+    if (!times.length || times.some((t) => !Number.isFinite(t))) return null;
+    return new Date(Math.min(...times)).toISOString();
+  };
+  return {
+    medianMarketPriceUsd: prices.length
+      ? (prices[middle]! + prices[Math.floor((prices.length - 1) / 2)]!) / 2
+      : null,
+    pricedCards: prices.length,
+    oldestPriceAt: oldest("priceUpdatedAt"),
+    oldestFetchAt: oldest("fetchedAt"),
+  };
+}
+
+export interface RoundApolloSupplySummary extends ReturnType<typeof cardPrices> {
   matchedCollections: number;
   totalCollections: number;
   totalCopies: number;
@@ -441,7 +537,11 @@ export async function getRoundApolloSupply(
 ): Promise<RoundApolloSupplySummary> {
   const targets: Array<{ colSlug: string; target: ApolloEnrichTarget }> =
     linkedCols.map((c) => {
-      const apolloSlug = toApolloSlug(c.season, c.rawMemberName, c.collectionNo);
+      const apolloSlug = toApolloSlug(
+        c.season,
+        c.rawMemberName,
+        c.collectionNo,
+      );
       return {
         colSlug: c.slug,
         target: {
@@ -457,18 +557,44 @@ export async function getRoundApolloSupply(
       };
     });
 
+  const started = Date.now();
   const enriched = await enrichApolloCollectionsWithCache(
     db,
-    rawD1,
     targets.map((x) => x.target),
     maxLiveFetch,
   );
 
+  // Page reads may warm supply, never author or replace release evidence.
+  const supply = Object.values(enriched.collections).filter(
+    (c) => c.fetchedAt && Date.parse(c.fetchedAt) >= started,
+  );
+  if (maxLiveFetch > 0 && supply.length) {
+    const cache = rawD1.prepare(`INSERT INTO apollo_collection_cache
+      (apollo_slug, drop_key, total_copies, transferable_copies, transferable_pct, unobtainable, fetched_at)
+      VALUES (?,?,?,?,?,?,?) ON CONFLICT(apollo_slug) DO UPDATE SET
+      total_copies=excluded.total_copies,transferable_copies=excluded.transferable_copies,
+      transferable_pct=excluded.transferable_pct,unobtainable=excluded.unobtainable,fetched_at=excluded.fetched_at
+      WHERE drop_key=excluded.drop_key AND fetched_at<excluded.fetched_at`);
+    await rawD1
+      .batch(
+        supply.map((c) =>
+          cache.bind(
+            c.apolloSlug,
+            c.dropKey,
+            c.totalCopies,
+            c.transferableCopies,
+            c.transferablePct,
+            Number(c.unobtainable),
+            c.fetchedAt,
+          ),
+        ),
+      )
+      .catch(() => undefined);
+  }
   const byCollectionSlug: Record<string, ApolloCollectionStats> = {};
   let matchedCollections = 0;
   let totalCopies = 0;
   let transferableCopies = 0;
-  const medians: number[] = [];
   let totalListings = 0;
 
   for (const item of targets) {
@@ -478,19 +604,10 @@ export async function getRoundApolloSupply(
     matchedCollections++;
     totalCopies += stats.totalCopies;
     transferableCopies += stats.transferableCopies;
-    if (stats.medianPriceUsd !== null && stats.medianPriceUsd > 0) {
-      medians.push(stats.medianPriceUsd);
-    }
     if (stats.listingCount !== null && stats.listingCount > 0) {
       totalListings += stats.listingCount;
     }
   }
-
-  medians.sort((a, b) => a - b);
-  const medianMarketPriceUsd =
-    medians.length > 0
-      ? Math.round(medians[Math.floor(medians.length / 2)]! * 100) / 100
-      : null;
 
   return {
     matchedCollections,
@@ -501,7 +618,7 @@ export async function getRoundApolloSupply(
       totalCopies > 0
         ? Math.round((transferableCopies / totalCopies) * 10000) / 100
         : null,
-    medianMarketPriceUsd,
+    ...cardPrices(Object.values(byCollectionSlug)),
     totalListings,
     byCollectionSlug,
   };

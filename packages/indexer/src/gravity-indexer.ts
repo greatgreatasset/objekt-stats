@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { loadCurationData } from "@objekt-stats/db/curation-loader";
@@ -14,6 +14,7 @@ import {
   decodeVotesPerCandidatesResult,
   encodeVotesPerCandidatesCall,
   getComoTokenId,
+  getArtistIdFromComoTokenId,
   matchCandidateMembers,
   parseApolloGravityDetailHtml,
   parseApolloGravityListHtml,
@@ -30,6 +31,7 @@ import {
 } from "@objekt-stats/stats";
 import {
   ABSTRACT_START_BLOCK,
+  BASE_START_BLOCK,
   DEFAULT_ENDPOINTS,
   POLYGON_END_BLOCK,
 } from "./constants.js";
@@ -40,6 +42,8 @@ const APOLLO_HEADERS = {
 };
 
 interface RpcLog {
+  removed?: boolean;
+  address?: string;
   blockNumber: string;
   transactionHash: string;
   logIndex: string;
@@ -232,7 +236,7 @@ async function fetchTxInputsBatch(
             if (Array.isArray(results) && results.some((r) => r.result?.input)) {
               for (const item of results) {
                 const hash = slice[item.id - 1];
-                if (hash && item.result?.input) {
+                if (hash && item.result?.input && (!item.result.hash || item.result.hash.toLowerCase() === hash.toLowerCase())) {
                   out.set(hash, item.result.input);
                 }
               }
@@ -273,12 +277,12 @@ async function fetchTxInputsBatch(
     Array.from({ length: Math.min(concurrency, remaining.length) }, async () => {
       while (idx < remaining.length) {
         const hash = remaining[idx++]!;
-        const tx = await jsonRpc<{ input?: string } | null>(
+        const tx = await jsonRpc<{ input?: string; hash?: string } | null>(
           rpcUrl,
           "eth_getTransactionByHash",
           [hash],
         );
-        if (tx?.input) out.set(hash, tx.input);
+        if (tx?.input && (!tx.hash || tx.hash.toLowerCase() === hash.toLowerCase())) out.set(hash, tx.input);
       }
     }),
   );
@@ -611,7 +615,7 @@ export class GravityIndexerStore {
     finalizedBlock: number | null,
     markSynced: boolean,
   ): void {
-    this.db.exec("BEGIN IMMEDIATE");
+    this.db.exec("SAVEPOINT replace_poll_votes");
     try {
       this.db
         .prepare(
@@ -656,9 +660,9 @@ export class GravityIndexerStore {
           );
       }
 
-      this.db.exec("COMMIT");
+      this.db.exec("RELEASE replace_poll_votes");
     } catch (err) {
-      this.db.exec("ROLLBACK");
+      this.db.exec("ROLLBACK TO replace_poll_votes; RELEASE replace_poll_votes");
       throw err;
     }
   }
@@ -991,6 +995,183 @@ async function findAbstractBlockByTimestamp(
     guess = Math.max(ABSTRACT_START_BLOCK, Math.min(headBlock, guess + diffSec));
   }
   return guess;
+}
+
+// A separate full Base replay. Read every event, including unknown polls.
+// Stage everything before replacing a poll. A missing body or descriptor
+// invalidates this generation and must never mark its range as covered.
+export async function syncGravityVotesBase(
+  store: GravityIndexerStore,
+  options: { rpcUrl?: string; toBlock?: number } = {},
+) {
+  const rpc = options.rpcUrl ?? DEFAULT_ENDPOINTS.baseRpc;
+  const head = Number(await jsonRpc<string>(rpc, "eth_blockNumber", [])) - 100;
+  const end = options.toBlock ?? head;
+  if (
+    !Number.isSafeInteger(head) ||
+    !Number.isSafeInteger(end) ||
+    end < BASE_START_BLOCK ||
+    end > head ||
+    end < Number(store.getKv("base_gravity:last_block") ?? 0)
+  )
+    throw Error("Invalid Base Gravity range");
+  const polls = new Map<
+    number,
+    {
+      token: number;
+      votes: RawGravityVoteInput[];
+      reveals: Set<string>;
+      final: number | null;
+    }
+  >();
+  const seen = new Set<string>();
+  for (let from = BASE_START_BLOCK; from <= end; from += 15_000) {
+    const to = Math.min(from + 14_999, end);
+    const logs = await fetchLogsRecursive(
+      rpc,
+      GRAVITY_CONTRACTS.BASE_GRAVITY,
+      [],
+      from,
+      to,
+    );
+    if (!Array.isArray(logs)) throw Error("Missing Base Gravity logs");
+    for (const log of logs) {
+      const event = log.topics[0]?.toLowerCase(),
+        block = Number(log.blockNumber);
+      const hash = log.transactionHash.toLowerCase(),
+        index = Number(log.logIndex);
+      if (
+        log.removed ||
+        log.address?.toLowerCase() !== GRAVITY_CONTRACTS.BASE_GRAVITY ||
+        !Number.isSafeInteger(block) ||
+        block < from ||
+        block > to ||
+        !Number.isSafeInteger(index) ||
+        !/^0x[0-9a-f]{64}$/.test(hash) ||
+        seen.has(hash + ":" + index)
+      )
+        throw Error("Invalid Base Gravity log");
+      seen.add(hash + ":" + index);
+      if (
+        event !== GRAVITY_TOPICS.ABSTRACT_VOTED &&
+        event !== GRAVITY_TOPICS.ABSTRACT_REVEALED &&
+        event !== GRAVITY_TOPICS.ABSTRACT_FINALIZED
+      )
+        continue;
+      const token = Number(log.topics[1]),
+        id = Number(log.topics[2]);
+      if (!Number.isSafeInteger(token) || !Number.isSafeInteger(id))
+        throw Error("Invalid Base Gravity topics");
+      if (!getArtistIdFromComoTokenId(token)) continue;
+      if (!polls.has(id))
+        polls.set(id, { token, votes: [], reveals: new Set(), final: null });
+      const p = polls.get(id)!;
+      if (p.token !== token) throw Error("Conflicting Base Gravity poll");
+      if (event === GRAVITY_TOPICS.ABSTRACT_FINALIZED) p.final = block;
+      else if (event === GRAVITY_TOPICS.ABSTRACT_REVEALED) p.reveals.add(hash);
+      else {
+        const vote = decodeAbstractVotedLog(log);
+        if (!vote) throw Error("Malformed Base vote");
+        const stamp =
+          log.blockTimestamp ??
+          (
+            await jsonRpc<{ timestamp: string }>(rpc, "eth_getBlockByNumber", [
+              log.blockNumber,
+              false,
+            ])
+          ).timestamp;
+        p.votes.push({
+          txHash: hash,
+          logIndex: index,
+          blockNumber: block,
+          votedAt: new Date(Number(stamp) * 1000).toISOString(),
+          voter: vote.voter,
+          comoAmount: vote.comoAmount,
+          candidateId: null,
+        });
+      }
+    }
+  }
+  // A shorter response must never erase an already observed finalized
+  // poll, or publish a later checkpoint with a hole in the same history.
+  const prior = store.db
+    .prepare(
+      `SELECT on_chain_poll_id AS id, count(*) AS n FROM raw_votes
+    WHERE chain='base' GROUP BY on_chain_poll_id`,
+    )
+    .all();
+  for (const row of prior) {
+    if ((polls.get(Number(row.id))?.votes.length ?? 0) < Number(row.n))
+      throw Error("Base replay lost previously indexed votes");
+  }
+  const finalized = store.db
+    .prepare(
+      `SELECT cosmo_poll_id AS id FROM raw_polls
+    WHERE chain='base' AND finalized_block<=?`,
+    )
+    .all(end);
+  for (const row of finalized) {
+    if (!polls.get(Number(row.id))?.final)
+      throw Error("Missing prior Base finalization");
+  }
+  for (const [id, p] of polls) {
+    const meta = store.db
+      .prepare(
+        `SELECT choices_json,official_total_como FROM raw_polls WHERE cosmo_poll_id=?
+      AND on_chain_poll_id=? AND como_token_id=? AND chain='base'`,
+      )
+      .get(id, id, p.token);
+    if (!meta?.choices_json)
+      throw Error("Missing metadata for Base poll " + id);
+    const ids = new Set(
+      (JSON.parse(String(meta.choices_json)) as ParsedApolloPollChoice[]).map(
+        (c) => c.candidateId,
+      ),
+    );
+    if (!ids.size) throw Error("Missing Base poll candidates");
+    p.votes.sort(
+      (a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex,
+    );
+    const bodies = await fetchTxInputsBatch(rpc, [...p.reveals]);
+    for (const hash of p.reveals) {
+      const r = decodeAbstractRevealCalldata(bodies.get(hash) ?? "");
+      if (!r?.candidateIds.length || r.pollId !== id || r.tokenId !== p.token)
+        throw Error("Missing or invalid Base reveal");
+      for (const [i, candidate] of r.candidateIds.entries()) {
+        const v = p.votes[r.offset + i];
+        if (!v || v.candidateId !== null || !ids.has(candidate))
+          throw Error("Conflicting Base reveal");
+        v.candidateId = candidate;
+      }
+    }
+    if (
+      p.final &&
+      (!p.votes.length ||
+        p.votes.some((v) => v.candidateId === null) ||
+        p.votes.reduce((n, v) => n + v.comoAmount, 0) !==
+          meta.official_total_como)
+    )
+      throw Error("Incomplete finalized Base poll " + id);
+  }
+  store.db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const [id, p] of polls)
+      store.upsertPollVotes(
+        "base",
+        p.token,
+        id,
+        id,
+        p.votes.map((v, votePosition) => ({ ...v, votePosition })),
+        p.final,
+        !!p.final,
+      );
+    store.setKv("base_gravity:last_block", String(end));
+    store.db.exec("COMMIT");
+  } catch (error) {
+    store.db.exec("ROLLBACK");
+    throw error;
+  }
+  return { headBlock: end, pollsSynced: polls.size };
 }
 
 export async function syncGravityVotesAbstract(
@@ -1571,8 +1752,7 @@ export function aggregateGravityAndEmitSql(
     revealedPolls: number;
     maxSinglePollComo: number;
     maxSinglePollId: number | null;
-    sawPolygon: boolean;
-    sawAbstract: boolean;
+    chains: Set<string>;
     firstVoteAt: string;
     lastVoteAt: string;
   }
@@ -1611,7 +1791,7 @@ export function aggregateGravityAndEmitSql(
   }
 
   const summaryLines: string[] = [
-    "-- Auto-generated Gravity dual-chain analytics snapshot (Polygon + Abstract)",
+    "-- Auto-generated Gravity analytics shadow (Polygon + Abstract + Base). Load ALL wallet shards in this generation.",
     "-- Safe idempotent refresh of Gravity summary tables.",
     "DELETE FROM gravity_poll_top_votes;",
     "DELETE FROM gravity_poll_top_voters;",
@@ -1719,6 +1899,15 @@ export function aggregateGravityAndEmitSql(
         nicknames,
       });
 
+      const reconciled = !!(p.chain === "base" ? p.finalized_block : p.finalized) &&
+        stats.totalComo > 0 && stats.totalComo === p.official_total_como &&
+        stats.revealedVotes === stats.totalVotes && stats.totalComo === stats.revealedComo &&
+        stats.candidates.every(c => c.officialComoUsed == null || c.comoAmount === c.officialComoUsed);
+      if (!reconciled) {
+        stats.comoWinnerCandidateId = stats.voterWinnerCandidateId = stats.decisiveTopVoters = null;
+        stats.flippedByWhales = false;
+        for (const w of stats.walletTotals) w.votedForWinner = null;
+      }
       gravityTotalComo += stats.totalComo;
       gravityTotalVotes += stats.totalVotes;
       if (stats.flippedByWhales) gravityFlippedCount++;
@@ -1756,8 +1945,7 @@ export function aggregateGravityAndEmitSql(
             revealedPolls: 0,
             maxSinglePollComo: 0,
             maxSinglePollId: null,
-            sawPolygon: false,
-            sawAbstract: false,
+            chains: new Set(),
             firstVoteAt: wt.firstVoteAt,
             lastVoteAt: wt.lastVoteAt,
           };
@@ -1775,8 +1963,7 @@ export function aggregateGravityAndEmitSql(
           aAcc.maxSinglePollComo = wt.totalComo;
           aAcc.maxSinglePollId = p.cosmo_poll_id;
         }
-        if (p.chain === "polygon") aAcc.sawPolygon = true;
-        else aAcc.sawAbstract = true;
+        aAcc.chains.add(p.chain);
         if (wt.firstVoteAt < aAcc.firstVoteAt) aAcc.firstVoteAt = wt.firstVoteAt;
         if (wt.lastVoteAt > aAcc.lastVoteAt) aAcc.lastVoteAt = wt.lastVoteAt;
 
@@ -1804,6 +1991,7 @@ export function aggregateGravityAndEmitSql(
           : 0;
 
       for (const c of stats.candidates) {
+        if (!reconciled) continue;
         if (isSoloMemberPoll && c.memberId && soloMeanComo > 0) {
           const mAcc = memberAccMap.get(c.memberId);
           if (mAcc) {
@@ -1837,8 +2025,10 @@ export function aggregateGravityAndEmitSql(
       }
 
       // Emit `gravity_polls` row
+      if (p.chain === "base") pollSqlBuffer.push(
+        `INSERT INTO gravity_coverage(poll_id,finalized_block,state,dirty) VALUES (${p.cosmo_poll_id},${sqlNum(p.finalized_block)},'${reconciled ? "complete" : "partial"}',0);`);
       pollSqlBuffer.push(
-        `INSERT INTO gravity_polls (cosmo_poll_id, gravity_id, artist_id, chain, como_token_id, on_chain_poll_id, index_in_gravity, title, poll_type, image_url, start_at, end_at, reveal_at, finalized, official_total_como, total_como, revealed_como, total_votes, revealed_votes, unique_voters, avg_como_per_voter, median_como_per_voter, max_single_vote_como, max_wallet_como, top1_voter_share_pct, top10_voter_share_pct, top25_voter_share_pct, one_como_voter_count, one_como_voter_pct, whale_wallet_count, whale_como_share_pct, gini_coefficient, last_hour_como, last_hour_como_pct, last_hour_window_minutes, como_winner_candidate_id, voter_winner_candidate_id, flipped_by_whales, winning_margin_como, winning_margin_pct, decisive_top_voters, first_vote_block, last_vote_block, finalized_block, updated_at) VALUES (${p.cosmo_poll_id}, ${g.cosmo_id}, ${sqlStr(p.artist_id)}, ${sqlStr(p.chain)}, ${p.como_token_id}, ${p.on_chain_poll_id}, ${p.index_in_gravity}, ${sqlStr(p.title)}, ${sqlStr(p.poll_type)}, ${sqlStr(p.image_url)}, ${sqlStr(p.start_at)}, ${sqlStr(p.end_at)}, ${sqlStr(p.reveal_at)}, ${p.finalized ? 1 : 0}, ${sqlNum(p.official_total_como)}, ${stats.totalComo}, ${stats.revealedComo}, ${stats.totalVotes}, ${stats.revealedVotes}, ${stats.uniqueVoters}, ${stats.avgComoPerVoter}, ${stats.medianComoPerVoter}, ${stats.maxSingleVoteComo}, ${stats.maxWalletComo}, ${stats.top1VoterSharePct}, ${stats.top10VoterSharePct}, ${stats.top25VoterSharePct}, ${stats.oneComoVoterCount}, ${stats.oneComoVoterPct}, ${stats.whaleWalletCount}, ${stats.whaleComoSharePct}, ${stats.giniCoefficient}, ${stats.lastHourComo}, ${stats.lastHourComoPct}, ${stats.lastHourWindowMinutes}, ${sqlNum(stats.comoWinnerCandidateId)}, ${sqlNum(stats.voterWinnerCandidateId)}, ${stats.flippedByWhales ? 1 : 0}, ${stats.winningMarginComo}, ${stats.winningMarginPct}, ${sqlNum(stats.decisiveTopVoters)}, ${sqlNum(stats.firstVoteBlock)}, ${sqlNum(stats.lastVoteBlock)}, ${sqlNum(p.finalized_block)}, ${sqlStr(nowIso)});`,
+        `INSERT INTO gravity_polls (cosmo_poll_id, gravity_id, artist_id, chain, como_token_id, on_chain_poll_id, index_in_gravity, title, poll_type, image_url, start_at, end_at, reveal_at, finalized, official_total_como, total_como, revealed_como, total_votes, revealed_votes, unique_voters, avg_como_per_voter, median_como_per_voter, max_single_vote_como, max_wallet_como, top1_voter_share_pct, top10_voter_share_pct, top25_voter_share_pct, one_como_voter_count, one_como_voter_pct, whale_wallet_count, whale_como_share_pct, gini_coefficient, last_hour_como, last_hour_como_pct, last_hour_window_minutes, como_winner_candidate_id, voter_winner_candidate_id, flipped_by_whales, winning_margin_como, winning_margin_pct, decisive_top_voters, first_vote_block, last_vote_block, finalized_block, updated_at) VALUES (${p.cosmo_poll_id}, ${g.cosmo_id}, ${sqlStr(p.artist_id)}, ${sqlStr(p.chain)}, ${p.como_token_id}, ${p.on_chain_poll_id}, ${p.index_in_gravity}, ${sqlStr(p.title)}, ${sqlStr(p.poll_type)}, ${sqlStr(p.image_url)}, ${sqlStr(p.start_at)}, ${sqlStr(p.end_at)}, ${sqlStr(p.reveal_at)}, ${reconciled ? 1 : 0}, ${sqlNum(p.official_total_como)}, ${stats.totalComo}, ${stats.revealedComo}, ${stats.totalVotes}, ${stats.revealedVotes}, ${stats.uniqueVoters}, ${stats.avgComoPerVoter}, ${stats.medianComoPerVoter}, ${stats.maxSingleVoteComo}, ${stats.maxWalletComo}, ${stats.top1VoterSharePct}, ${stats.top10VoterSharePct}, ${stats.top25VoterSharePct}, ${stats.oneComoVoterCount}, ${stats.oneComoVoterPct}, ${stats.whaleWalletCount}, ${stats.whaleComoSharePct}, ${stats.giniCoefficient}, ${stats.lastHourComo}, ${stats.lastHourComoPct}, ${stats.lastHourWindowMinutes}, ${sqlNum(stats.comoWinnerCandidateId)}, ${sqlNum(stats.voterWinnerCandidateId)}, ${stats.flippedByWhales ? 1 : 0}, ${stats.winningMarginComo}, ${stats.winningMarginPct}, ${sqlNum(stats.decisiveTopVoters)}, ${sqlNum(stats.firstVoteBlock)}, ${sqlNum(stats.lastVoteBlock)}, ${sqlNum(p.finalized_block)}, ${sqlStr(nowIso)});`,
       );
       totalPollsEmitted++;
 
@@ -1904,12 +2094,7 @@ export function aggregateGravityAndEmitSql(
 
     for (let i = 0; i < ranked.length; i++) {
       const { wallet, acc } = ranked[i]!;
-      const chains =
-        acc.sawPolygon && acc.sawAbstract
-          ? "both"
-          : acc.sawPolygon
-            ? "polygon"
-            : "abstract";
+      const chains = [...acc.chains].sort().join(",");
       summaryLines.push(
         `INSERT INTO gravity_all_time_voters (artist_id, wallet, nickname, rank, total_como, total_votes, polls_participated, gravities_participated, winning_poll_count, revealed_poll_count, max_single_poll_como, max_single_poll_id, chains, first_vote_at, last_vote_at, updated_at) VALUES (${sqlStr(artistId)}, ${sqlStr(wallet)}, ${sqlStr(nicknames.get(wallet) ?? null)}, ${i + 1}, ${acc.totalComo}, ${acc.totalVotes}, ${acc.polls.size}, ${acc.gravities.size}, ${acc.winningPolls}, ${acc.revealedPolls}, ${acc.maxSinglePollComo}, ${sqlNum(acc.maxSinglePollId)}, ${sqlStr(chains)}, ${sqlStr(acc.firstVoteAt)}, ${sqlStr(acc.lastVoteAt)}, ${sqlStr(nowIso)});`,
       );
@@ -1963,16 +2148,10 @@ export function aggregateGravityAndEmitSql(
     );
   }
 
-  mkdirSync(outDir, { recursive: true });
+  mkdirSync(dirname(outDir), { recursive: true });
+  mkdirSync(outDir);
   const summarySqlFile = resolve(outDir, "sync-gravity-summary.sql");
-  writeFileSync(summarySqlFile, summaryLines.join("\n") + "\n", "utf8");
-
-  // Clean up any stale wallet seed shards before writing new ones
-  for (const existing of readdirSync(outDir)) {
-    if (/^sync-gravity-wallets-\d+\.sql$/.test(existing)) {
-      unlinkSync(resolve(outDir, existing));
-    }
-  }
+  writeFileSync(summarySqlFile, summaryLines.join("\n") + "\n", {flag:"wx"});
 
   // Emit multi-row INSERT shards for `gravity_wallet_poll_totals` (50 rows per INSERT, 15,000 rows per file)
   const walletSqlFiles: string[] = [];
@@ -2002,6 +2181,11 @@ export function aggregateGravityAndEmitSql(
     walletSqlFiles.push(shardFile);
   }
 
+  writeFileSync(resolve(outDir, "manifest.json"),JSON.stringify({
+    summary:"sync-gravity-summary.sql",walletShards:walletSqlFiles.map(f=>f.slice(outDir.length+1)),
+    expectedWalletRows:walletSqlStmts.length,expectedPolls:totalPollsEmitted,
+    baseThrough:store.getKv("base_gravity:last_block")
+  },null,2),{flag:"wx"});
   console.log(
     `[gravity-aggregate] Emitted ${summarySqlFile} (${rawGravities.length} gravities, ${totalPollsEmitted} polls, ${totalCandidatesEmitted} candidates, ${totalTimelineEmitted} timeline buckets) + ${walletSqlFiles.length} wallet shard(s) (${walletSqlStmts.length.toLocaleString()} wallet-poll rows).`,
   );

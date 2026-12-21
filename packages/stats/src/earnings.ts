@@ -10,6 +10,8 @@
  * and interactive in the UI.
  */
 
+import { seasonalFcoEdition } from "./fco.js";
+
 export type EarningsCollectionBucket =
   | "fco"
   | "dco"
@@ -17,18 +19,14 @@ export type EarningsCollectionBucket =
   | "unit"
   | "pass_plus"
   | "physical"
+  | "unverified"
   | "free";
 
 export type SeasonCoverageTier =
-  | "full"
-  | "partial_abstract"
-  | "partial_polygon";
+  "full" | "partial_abstract" | "partial_polygon";
 
 export type EarningsSplitPresetId =
-  | "conservative_20"
-  | "standard_30"
-  | "split_50"
-  | "custom";
+  "conservative_20" | "standard_30" | "split_50" | "custom";
 
 export interface EarningsUnitRates {
   /** Blended online First Class Objekt (FCO) price across singles & web multi-packs */
@@ -55,7 +53,7 @@ export interface EarningsModelConfig {
   appStoreFeePct: number;
   /** Web Shop payment processor / PG fee % (Stripe / PayPal / Korean PG ~4%) */
   webPaymentFeePct: number;
-  /** Subtract free COSMO Spin replacement FCO mints (90.63% Binary02+, 87.50% earlier) */
+  /** Model additional unpaired COSMO Spin replacement FCO mints (90.63% Binary02+, 87.50% earlier) */
   deductSpinMints: boolean;
   /** Include COSMO Talk Pass+ monthly subscription drops */
   includePassPlus: boolean;
@@ -157,6 +155,8 @@ export interface EarningsSeasonInput {
   lastMintAt: string | null;
   /** Total tokens sent to COSMO_SPIN_ADDRESS across ALL classes (incl. physical & unlinked group cards) in this season */
   allClassSpins: number;
+  /** All paired inputs, including those returning another class or season. */
+  pairedSpinInputs?: number;
   /** Number of distinct members with online FCO mints in this season */
   fcoMemberCount: number;
   /** Total online FCO mints in this season (for display / sanity check) */
@@ -167,6 +167,8 @@ export interface EarningsMemberSeasonRow {
   season: string;
   memberId: string;
   rawFcoMints: number;
+  /** Probable rewards attributed to this member's output tokens. */
+  pairedFcoMints?: number;
   paidDcoMints: number;
   paidMcoMints: number;
   paidUnitMints: number;
@@ -346,6 +348,23 @@ export function classifyCollectionForEarnings(input: {
     return "free";
   }
 
+  // Apollo descriptions can mention gifts from this same pool. Explicit
+  // non-shop mechanics still take precedence.
+  if (
+    seasonalFcoEdition(input) !== null &&
+    (!mech || mech === "member_select")
+  ) {
+    return "fco";
+  }
+
+  // Neither a paid fraction nor a per-token price is known for these releases.
+  if (
+    prov === "dual_distribution" ||
+    ["unverified", "mixed", "dual_distribution"].includes(mech)
+  ) {
+    return "unverified";
+  }
+
   // 3. COSMO Talk Pass+ monthly subscription drops
   if (prov === "pass_plus" || mech === "subscription") {
     return "pass_plus";
@@ -356,11 +375,14 @@ export function classifyCollectionForEarnings(input: {
     return "free";
   }
 
+  // A generic class or unknown mechanic alone cannot establish distribution.
+  if (!["member_select","unit_select","solo_select","random_pack","unit_random"].includes(mech) &&
+      (mech || prov !== "shop_paid")) return "unverified";
   // 5. Paid digital primary classes
   if (cls === "first") return "fco";
   if (cls === "motion") return "mco";
   if (cls === "unit") return "unit";
-  return "dco";
+  return cls === "double" ? "dco" : "unverified";
 }
 
 /**
@@ -405,7 +427,11 @@ export function getSeasonCoverageInfo(
         : sn;
 
   if (artist === "triples") {
-    if (snLower === "atom01" || snLower === "binary01" || snLower === "cream01") {
+    if (
+      snLower === "atom01" ||
+      snLower === "binary01" ||
+      snLower === "cream01"
+    ) {
       return {
         season: sn,
         coverage: "full",
@@ -538,7 +564,8 @@ export function computeMemberEarnings(params: {
       50,
     ),
     webPaymentFeePct: clamp(
-      params.config?.webPaymentFeePct ?? DEFAULT_EARNINGS_CONFIG.webPaymentFeePct,
+      params.config?.webPaymentFeePct ??
+        DEFAULT_EARNINGS_CONFIG.webPaymentFeePct,
       0,
       30,
     ),
@@ -559,9 +586,10 @@ export function computeMemberEarnings(params: {
         s.lastMintAt,
       ),
     }))
-    .sort((a, b) =>
-      (b.input.firstMintAt ?? "").localeCompare(a.input.firstMintAt ?? "") ||
-      b.input.season.localeCompare(a.input.season),
+    .sort(
+      (a, b) =>
+        (b.input.firstMintAt ?? "").localeCompare(a.input.firstMintAt ?? "") ||
+        b.input.season.localeCompare(a.input.season),
     );
 
   const fullCoverageSeasons = seasonMetaList
@@ -585,6 +613,8 @@ export function computeMemberEarnings(params: {
       rowBySeasonMember.set(key, { ...r });
     } else {
       prev.rawFcoMints += r.rawFcoMints;
+      prev.pairedFcoMints =
+        (prev.pairedFcoMints ?? 0) + (r.pairedFcoMints ?? 0);
       prev.paidDcoMints += r.paidDcoMints;
       prev.paidMcoMints += r.paidMcoMints;
       prev.paidUnitMints += r.paidUnitMints;
@@ -714,15 +744,43 @@ export function computeMemberEarnings(params: {
       (effectiveWebPct / 100) * webFeeRate +
       ((100 - effectiveWebPct) / 100) * appFeeRate;
 
-    // Spin FCO replacements are drawn uniformly across participating members in the same season
+    // Paired inputs leave the probability model in their original season.
+    // Charge the corresponding outputs to the recipients in the output season.
     const fcoMembersInSeason = Math.max(
       1,
       sInput.fcoMemberCount || params.members.length,
     );
-    const seasonEstSpinFco = Math.round(
-      sInput.allClassSpins * sInfo.spinFcoReturnRate,
+    const deductions = new Map<string, number>();
+    const remaining = new Map<string, number>();
+    let pairedOutputs = 0;
+    for (const { id } of params.members) {
+      const row = rowBySeasonMember.get(`${sInput.season}|${id}`);
+      if (!row || row.rawFcoMints <= 0) continue;
+      const pairs = clamp(row.pairedFcoMints ?? 0, 0, row.rawFcoMints);
+      pairedOutputs += pairs;
+      deductions.set(id, pairs);
+      if (row.rawFcoMints > pairs) remaining.set(id, row.rawFcoMints - pairs);
+    }
+    const unmatched = Math.max(
+      0,
+      sInput.allClassSpins - (sInput.pairedSpinInputs ?? pairedOutputs),
     );
-    const spinPerMember = seasonEstSpinFco / fcoMembersInSeason;
+    let estimate = cfg.deductSpinMints
+      ? Math.round(unmatched * sInfo.spinFcoReturnRate)
+      : 0;
+    // Allocate whole tokens uniformly. Redistribute capped shares and never
+    // round one estimated reward up to one per member.
+    while (estimate > 0 && remaining.size) {
+      const share = Math.max(1, Math.floor(estimate / remaining.size));
+      for (const [id, capacity] of remaining) {
+        const n = Math.min(capacity, share, estimate);
+        deductions.set(id, deductions.get(id)! + n);
+        estimate -= n;
+        if (n === capacity) remaining.delete(id);
+        else remaining.set(id, capacity - n);
+        if (!estimate) break;
+      }
+    }
 
     let sRawFco = 0;
     let sPaidFco = 0;
@@ -737,10 +795,16 @@ export function computeMemberEarnings(params: {
 
     if (isSelected) {
       if (sInfo.coverage !== "full") hasPartialCoverageSeason = true;
-      if (sInput.firstMintAt && (!earliestMintAt || sInput.firstMintAt < earliestMintAt)) {
+      if (
+        sInput.firstMintAt &&
+        (!earliestMintAt || sInput.firstMintAt < earliestMintAt)
+      ) {
         earliestMintAt = sInput.firstMintAt;
       }
-      if (sInput.lastMintAt && (!latestMintAt || sInput.lastMintAt > latestMintAt)) {
+      if (
+        sInput.lastMintAt &&
+        (!latestMintAt || sInput.lastMintAt > latestMintAt)
+      ) {
         latestMintAt = sInput.lastMintAt;
       }
     }
@@ -750,10 +814,7 @@ export function computeMemberEarnings(params: {
       if (!r) continue;
 
       const rawFco = Math.max(0, r.rawFcoMints);
-      const spinDeduct =
-        cfg.deductSpinMints && rawFco > 0
-          ? Math.min(rawFco, Math.round(spinPerMember))
-          : 0;
+      const spinDeduct = deductions.get(m.id) ?? 0;
       const paidFco = Math.max(0, rawFco - spinDeduct);
       const paidDco = Math.max(0, r.paidDcoMints);
       const paidMco = Math.max(0, r.paidMcoMints);
@@ -768,7 +829,9 @@ export function computeMemberEarnings(params: {
       const unitGross = paidUnit * cfg.rates.unitUsd;
       const digitalObjektGross = fcoGross + dcoGross + mcoGross + unitGross;
 
-      const passGross = cfg.includePassPlus ? passPlus * cfg.rates.passPlusUsd : 0;
+      const passGross = cfg.includePassPlus
+        ? passPlus * cfg.rates.passPlusUsd
+        : 0;
       const physGross = cfg.includePhysicalScans
         ? physical * cfg.rates.physicalNetUsd
         : 0;
@@ -787,8 +850,12 @@ export function computeMemberEarnings(params: {
 
       const lowPassGross = cfg.includePassPlus ? passPlus * passLowUnit : 0;
       const highPassGross = cfg.includePassPlus ? passPlus * passHighUnit : 0;
-      const lowPhysGross = cfg.includePhysicalScans ? physical * physLowUnit : 0;
-      const highPhysGross = cfg.includePhysicalScans ? physical * physHighUnit : 0;
+      const lowPhysGross = cfg.includePhysicalScans
+        ? physical * physLowUnit
+        : 0;
+      const highPhysGross = cfg.includePhysicalScans
+        ? physical * physHighUnit
+        : 0;
 
       const lowGross = lowDigitalGross + lowPassGross + lowPhysGross;
       const highGross = highDigitalGross + highPassGross + highPhysGross;
@@ -796,8 +863,10 @@ export function computeMemberEarnings(params: {
       // Digital Objekts incur Web/App blended store fees; COSMO Talk Pass+ is mobile IAP;
       // Physical QR net attribution already nets out manufacturing/retail distributor cuts.
       const fees = digitalObjektGross * digitalFeeRate + passGross * appFeeRate;
-      const lowFees = lowDigitalGross * digitalFeeRate + lowPassGross * appFeeRate;
-      const highFees = highDigitalGross * digitalFeeRate + highPassGross * appFeeRate;
+      const lowFees =
+        lowDigitalGross * digitalFeeRate + lowPassGross * appFeeRate;
+      const highFees =
+        highDigitalGross * digitalFeeRate + highPassGross * appFeeRate;
 
       const net = Math.max(0, totalGross - fees);
       const lowNet = Math.max(0, lowGross - lowFees);
@@ -869,8 +938,8 @@ export function computeMemberEarnings(params: {
       firstMintAt: sInput.firstMintAt,
       lastMintAt: sInput.lastMintAt,
       allClassSpins: sInput.allClassSpins,
-      estSpinFcoMints: cfg.deductSpinMints ? seasonEstSpinFco : 0,
-      spinFcoPerMember: cfg.deductSpinMints ? Math.round(spinPerMember) : 0,
+      estSpinFcoMints: sRawFco - sPaidFco,
+      spinFcoPerMember: Math.round((sRawFco - sPaidFco) / fcoMembersInSeason),
       fcoMemberCount: fcoMembersInSeason,
       rawFcoMints: sRawFco,
       paidFcoMints: sPaidFco,
@@ -1013,8 +1082,12 @@ export function computeMemberEarnings(params: {
       dcoGrossUsd: round2(rawList.reduce((s, r) => s + r.dcoGrossUsd, 0)),
       mcoGrossUsd: round2(rawList.reduce((s, r) => s + r.mcoGrossUsd, 0)),
       unitGrossUsd: round2(rawList.reduce((s, r) => s + r.unitGrossUsd, 0)),
-      passPlusGrossUsd: round2(rawList.reduce((s, r) => s + r.passPlusGrossUsd, 0)),
-      physicalGrossUsd: round2(rawList.reduce((s, r) => s + r.physicalGrossUsd, 0)),
+      passPlusGrossUsd: round2(
+        rawList.reduce((s, r) => s + r.passPlusGrossUsd, 0),
+      ),
+      physicalGrossUsd: round2(
+        rawList.reduce((s, r) => s + r.physicalGrossUsd, 0),
+      ),
       totalGrossUsd: round2(totalGroupGross),
       lowGrossUsd: round2(rawList.reduce((s, r) => s + r.lowGrossUsd, 0)),
       highGrossUsd: round2(rawList.reduce((s, r) => s + r.highGrossUsd, 0)),

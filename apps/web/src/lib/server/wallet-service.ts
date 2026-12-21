@@ -35,7 +35,7 @@ export const POLYGON_ERAS = [
     index: 0,
     id: "era-0",
     label: "2022–Early 2023 (Atom01)",
-    fromBlock: 33_000_000,
+    fromBlock: 29_388_703,
     toBlock: 40_000_000,
     includeArtms: false,
   },
@@ -45,7 +45,7 @@ export const POLYGON_ERAS = [
     label: "Mid 2023 (Binary01)",
     fromBlock: 40_000_001,
     toBlock: 46_000_000,
-    includeArtms: false,
+    includeArtms: true,
   },
   {
     index: 2,
@@ -76,7 +76,7 @@ export const POLYGON_ERAS = [
     id: "era-5",
     label: "Nov 2024–Apr 2025 (Pre-Migration)",
     fromBlock: 64_000_001,
-    toBlock: 70_500_000,
+    toBlock: 71_000_000,
     includeArtms: true,
   },
 ] as const;
@@ -94,6 +94,8 @@ const POLYGON_BLOCK_ANCHORS: ReadonlyArray<[number, number]> = [
 ];
 
 interface RawRpcLog {
+  address: string;
+  removed?: boolean;
   blockNumber: string;
   transactionHash: string;
   logIndex: string;
@@ -226,6 +228,8 @@ export async function fetchAbstractWalletLogs(
   const headHex = await jsonRpc<string>(abstractRpcUrl, "eth_blockNumber", [], 10_000);
   const headBlock = Number(BigInt(headHex));
 
+  if (!Number.isSafeInteger(headBlock) || headBlock < ABSTRACT_START_BLOCK)
+    throw new Error("Abstract head unavailable.");
   async function queryRange(
     topics: Array<string | null>,
     startBlock: number,
@@ -255,6 +259,7 @@ export async function fetchAbstractWalletLogs(
           15_000,
           1,
         );
+        validateTransfers(batch, ABSTRACT_OBJEKT, topics, cursor, targetEnd);
         for (const item of batch) out.push(item);
         cursor = targetEnd + 1;
         targetEnd = endBlock;
@@ -293,6 +298,7 @@ export async function fetchAbstractWalletLogs(
   const seen = new Set<string>();
   const logs: WalletTransferLog[] = [];
   const migratedSet = new Set<number>();
+  const times = new Map<number, number>();
 
   for (const raw of [...inRaw, ...outRaw]) {
     if (!raw.topics || raw.topics.length < 4) continue;
@@ -306,9 +312,17 @@ export async function fetchAbstractWalletLogs(
     const to = topicToAddress(raw.topics[2]!);
     const tokenId = Number(BigInt(raw.topics[3]!));
     const blockNumber = Number(BigInt(raw.blockNumber));
-    const tsSec = raw.blockTimestamp
-      ? Number(BigInt(raw.blockTimestamp))
-      : Math.floor(Date.now() / 1000);
+    let tsSec = raw.blockTimestamp ? Number(raw.blockTimestamp) : times.get(blockNumber);
+    if (!tsSec) {
+      if (times.size >= 32) throw new Error("Too many missing Abstract block times. Please retry.");
+      const header = await jsonRpc<{ number: string; timestamp: string }>(
+        abstractRpcUrl, "eth_getBlockByNumber", [raw.blockNumber, false],
+      );
+      if (Number(header?.number) !== blockNumber) throw new Error("Missing Abstract block header.");
+      tsSec = Number(header.timestamp);
+      times.set(blockNumber, tsSec);
+    }
+    if (!Number.isSafeInteger(tsSec) || tsSec <= 0) throw new Error("Invalid Abstract block time.");
     const timestamp = new Date(tsSec * 1000).toISOString();
 
     if (from === ZERO_ADDRESS && to === addr && tokenId < ABSTRACT_FIRST_NATIVE_TOKEN_ID) {
@@ -341,68 +355,78 @@ export async function fetchAbstractWalletLogs(
   };
 }
 
-/**
- * Automatically links an Abstract user to their legacy pre-migration Polygon
- * Ramper wallet by calling `ownerOf(tokenId)` on the frozen Polygon Objekt contracts
- * for up to 3 migrated tokenIds (~100ms).
- */
+function validateTransfers(
+  rows: RawRpcLog[],
+  contract: string,
+  topics: Array<string | null>,
+  start: number,
+  end: number,
+) {
+  if (
+    !Array.isArray(rows) ||
+    rows.some(
+      (r) =>
+        r.removed ||
+        r.address?.toLowerCase() !== contract ||
+        r.topics?.length !== 4 ||
+        !r.topics.every((t) => /^0x[0-9a-f]{64}$/i.test(t)) ||
+        topics.some((t, i) => t && t !== r.topics[i]?.toLowerCase()) ||
+        !Number.isSafeInteger(Number(r.topics[3])) ||
+        !Number.isSafeInteger(Number(r.logIndex)) ||
+        !Number.isSafeInteger(Number(r.blockNumber)) ||
+        Number(r.blockNumber) < start ||
+        Number(r.blockNumber) > end ||
+        !/^0x[0-9a-f]+$/i.test(r.transactionHash),
+    )
+  )
+    throw new Error("Incomplete wallet transfer evidence.");
+}
+
+// A unanimous sample only identifies a candidate. Require the complete replay
+// of both Polygon contracts before attaching any activity to this account.
 export async function detectLegacyPolygonAddress(
   migratedTokenIds: number[],
   polygonRpcUrl = DEFAULT_POLYGON_RPC,
 ): Promise<string | null> {
-  if (migratedTokenIds.length === 0) return null;
-
-  // Sample up to 3 evenly spaced migrated tokenIds for unanimous verification
-  const samples: number[] = [];
-  if (migratedTokenIds.length <= 3) {
-    samples.push(...migratedTokenIds);
-  } else {
-    samples.push(
-      migratedTokenIds[0]!,
-      migratedTokenIds[Math.floor(migratedTokenIds.length / 2)]!,
-      migratedTokenIds[migratedTokenIds.length - 1]!,
-    );
-  }
-
-  const checkOwner = async (contract: string, tokenId: number): Promise<string | null> => {
-    try {
-      const hex = await jsonRpc<string>(
-        polygonRpcUrl,
-        "eth_call",
-        [{ to: contract, data: "0x6352211e" + padUint256(tokenId) }, "latest"],
-        6_000,
-      );
-      if (!hex || hex.length < 42) return null;
-      const addr = "0x" + hex.slice(-40).toLowerCase();
-      if (addr === ZERO_ADDRESS || addr === COSMO_SPIN_ADDRESS) return null;
-      return addr;
-    } catch {
-      return null;
+  const ids = migratedTokenIds;
+  if (!ids.length) return null;
+  const samples = [
+    ...new Set([ids[0]!, ids[Math.floor(ids.length / 2)]!, ids.at(-1)!]),
+  ];
+  const owners = new Set<string>();
+  for (const id of samples) {
+    let found = false;
+    for (const contract of [POLYGON_OBJEKT_TRIPLES, POLYGON_OBJEKT_ARTMS]) {
+      try {
+        const word = await jsonRpc<string>(
+          polygonRpcUrl,
+          "eth_call",
+          [
+            { to: contract, data: "0x6352211e" + padUint256(id) },
+            "0x" + (71_000_000).toString(16),
+          ],
+          6000,
+          1,
+        );
+        if (!/^0x0{24}[a-f0-9]{40}$/i.test(word)) return null;
+        const owner = topicToAddress(word);
+        if (owner === ZERO_ADDRESS || owner === COSMO_SPIN_ADDRESS || found)
+          return null;
+        owners.add(owner);
+        found = true;
+      } catch (err) {
+        // Only an explicit nonexistent-token revert is evidence of absence.
+        const msg = String(err);
+        if (
+          !msg.includes("ERC721: owner query for nonexistent token") &&
+          !msg.endsWith("0x7e273289" + padUint256(id))
+        )
+          return null;
+      }
     }
-  };
-
-  const results = await Promise.all(
-    samples.map(async (tid) => {
-      const tOwner = await checkOwner(POLYGON_OBJEKT_TRIPLES, tid);
-      if (tOwner) return tOwner;
-      return checkOwner(POLYGON_OBJEKT_ARTMS, tid);
-    }),
-  );
-
-  const counts = new Map<string, number>();
-  for (const r of results) {
-    if (r) counts.set(r, (counts.get(r) ?? 0) + 1);
+    if (!found || owners.size !== 1) return null;
   }
-
-  let bestAddr: string | null = null;
-  let bestCount = 0;
-  for (const [addr, cnt] of counts.entries()) {
-    if (cnt > bestCount) {
-      bestAddr = addr;
-      bestCount = cnt;
-    }
-  }
-  return bestAddr;
+  return [...owners][0] ?? null;
 }
 
 function interpolatePolygonTimestamp(
@@ -507,7 +531,7 @@ async function fetchPolygonBlockTimestampsBatch(
 }
 
 /**
- * Reads cached frozen Polygon logs for a wallet (if all 4 eras are cached under
+ * Reads cached frozen Polygon logs for a wallet (if all six eras are cached under
  * the consolidated key) from D1 `wallet_polygon_cache`.
  */
 export async function getCachedPolygonLogs(
@@ -519,7 +543,7 @@ export async function getCachedPolygonLogs(
     const [row] = await db
       .select()
       .from(walletPolygonCache)
-      .where(eq(walletPolygonCache.polygonAddress, addr))
+      .where(eq(walletPolygonCache.polygonAddress, `v2:${addr}`))
       .limit(1);
     if (!row) return null;
     const parsed = JSON.parse(row.logsJson) as WalletTransferLog[];
@@ -531,7 +555,7 @@ export async function getCachedPolygonLogs(
 
 /**
  * Fetches ONE Polygon historical era chunk server-side (verified RPC data),
- * caches the era chunk in D1, and when all 4 eras are present consolidates
+ * caches the era chunk in D1, and when all six eras are present consolidates
  * the full Polygon history under `polygonAddress` permanently.
  */
 export async function fetchAndCachePolygonEra(
@@ -552,7 +576,7 @@ export async function fetchAndCachePolygonEra(
   }
 
   const addr = polygonAddress.toLowerCase();
-  const eraCacheKey = `${addr}#${era.id}`;
+  const eraCacheKey = `v2:${addr}#${era.id}`;
 
   // 1. Check D1 era cache first
   try {
@@ -587,7 +611,7 @@ export async function fetchAndCachePolygonEra(
     depth = 0,
   ): Promise<RawRpcLog[]> {
     try {
-      return await jsonRpc<RawRpcLog[]>(
+      const result = await jsonRpc<RawRpcLog[]>(
         polygonRpcUrl,
         "eth_getLogs",
         [
@@ -601,6 +625,8 @@ export async function fetchAndCachePolygonEra(
         12_000,
         1,
       );
+      validateTransfers(result, contract, topics, fromB, toB);
+      return result;
     } catch (err) {
       if (depth >= 2 || toB - fromB < 1_000_000) throw err;
       const mid = Math.floor((fromB + toB) / 2);
@@ -650,6 +676,7 @@ export async function fetchAndCachePolygonEra(
   // Dedupe & resolve block timestamps accurately
   const seen = new Set<string>();
   const deduped: Array<{
+    contract: string;
     txHash: string;
     logIndex: number;
     blockNumber: number;
@@ -667,6 +694,7 @@ export async function fetchAndCachePolygonEra(
     seen.add(key);
 
     deduped.push({
+      contract: r.address.toLowerCase(),
       txHash,
       logIndex,
       blockNumber: Number(BigInt(r.blockNumber)),
@@ -690,6 +718,7 @@ export async function fetchAndCachePolygonEra(
   const logs: WalletTransferLog[] = deduped
     .map((d) => ({
       chain: "polygon" as const,
+      contract: d.contract,
       txHash: d.txHash,
       logIndex: d.logIndex,
       blockNumber: d.blockNumber,
@@ -705,7 +734,7 @@ export async function fetchAndCachePolygonEra(
         a.txHash.localeCompare(b.txHash),
     );
 
-  // 3. Persist era cache in D1 (best-effort) and consolidate full wallet cache once all 4 eras are stored
+  // 3. Persist era cache in D1 (best-effort) and consolidate full wallet cache once all six eras are stored
   try {
     const now = new Date().toISOString();
     await rawD1
@@ -716,7 +745,7 @@ export async function fetchAndCachePolygonEra(
       .bind(eraCacheKey, JSON.stringify(logs), logs.length, now)
       .run();
 
-    const allEraKeys = POLYGON_ERAS.map((e) => `${addr}#${e.id}`);
+    const allEraKeys = POLYGON_ERAS.map((e) => `v2:${addr}#${e.id}`);
     const existingEras = await db
       .select()
       .from(walletPolygonCache)
@@ -739,7 +768,7 @@ export async function fetchAndCachePolygonEra(
           `INSERT OR REPLACE INTO wallet_polygon_cache (polygon_address, logs_json, tx_count, cached_at)
            VALUES (?, ?, ?, ?)`,
         )
-        .bind(addr, JSON.stringify(combined), combined.length, now)
+        .bind(`v2:${addr}`, JSON.stringify(combined), combined.length, now)
         .run();
     }
   } catch {
@@ -781,6 +810,8 @@ export async function readCachedTokenMetadata(
         .where(inArray(tokenMetadataCache.tokenId, slice));
 
       for (const r of rows) {
+        // A 404 can precede a new drop or reflect temporary COSMO lag.
+        if (r.isMissing && !(Date.parse(r.cachedAt) > Date.now() - 3_600_000)) continue;
         cachedSet.add(r.tokenId);
         if (r.isMissing) {
           missingSet.add(r.tokenId);
@@ -904,7 +935,6 @@ export async function resolveTokensBatchWithCache(
   const remainingIds = uncachedIds.slice(toFetch.length);
 
   const newlyFound: WalletTokenMetadata[] = [];
-  const newlyMissing: number[] = [];
   const failedIds: number[] = [];
 
   // Fetch in waves of 6 to be polite to COSMO API
@@ -919,15 +949,14 @@ export async function resolveTokensBatchWithCache(
         newlyFound.push(res.meta);
       } else if (res.status === "missing") {
         missingIds.push(id);
-        newlyMissing.push(id);
       } else {
         failedIds.push(id);
       }
     }
   }
 
-  // Persist newly resolved & 404 tokens to D1 cache
-  if (newlyFound.length > 0 || newlyMissing.length > 0) {
+  // Only cache positive COSMO responses. Unissued IDs cannot reserve rows.
+  if (newlyFound.length > 0) {
     try {
       const now = new Date().toISOString();
       const stmt = rawD1.prepare(
@@ -956,11 +985,6 @@ export async function resolveTokensBatchWithCache(
           ),
         );
       }
-      for (const id of newlyMissing) {
-        batch.push(
-          stmt.bind(id, "", "", "", "", "", "", "", "", "online", null, null, 1, now),
-        );
-      }
       await rawD1.batch(batch);
     } catch {
       // Graceful no-op if cache table isn't migrated yet
@@ -980,7 +1004,7 @@ export async function resolveTokensBatchWithCache(
  */
 export async function loadWalletReferenceData(db: AppDatabase): Promise<{
   members: WalletMemberInfo[];
-  curatedPrices: Record<string, number>;
+  curatedPrices: Record<string, number | null>;
 }> {
   const memberRows = await db
     .select({
@@ -994,7 +1018,7 @@ export async function loadWalletReferenceData(db: AppDatabase): Promise<{
     .from(members)
     .catch(() => []);
 
-  const curatedPrices: Record<string, number> = {};
+  const curatedPrices: Record<string, number | null> = {};
   try {
     const roundCols = await db
       .select({
@@ -1005,12 +1029,16 @@ export async function loadWalletReferenceData(db: AppDatabase): Promise<{
       .from(saleRoundCollections)
       .innerJoin(saleRounds, eq(saleRounds.slug, saleRoundCollections.roundSlug));
 
+    const seen = new Set<string>();
     for (const rc of roundCols) {
-      if (rc.saleMechanic === "reward" || rc.unitPriceUsd === 0) {
+      if (seen.has(rc.collectionSlug) || ["unverified","dual_distribution","mixed"].includes(rc.saleMechanic)) {
+        curatedPrices[rc.collectionSlug] = null;
+      } else if (rc.saleMechanic === "reward" || rc.unitPriceUsd === 0) {
         curatedPrices[rc.collectionSlug] = 0;
       } else if (rc.unitPriceUsd !== null && rc.unitPriceUsd > 0) {
         curatedPrices[rc.collectionSlug] = rc.unitPriceUsd;
       }
+      seen.add(rc.collectionSlug);
     }
   } catch {
     // Non-fatal

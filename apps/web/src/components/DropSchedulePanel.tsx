@@ -1,618 +1,366 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { ArrowUpRight, CalendarDays, ChevronRight } from "lucide-react";
 import {
+  classifyDropSchedule,
   computeDropProgressPct,
   formatDropCountdown,
   formatDropWindow,
-  formatShortUtcDate,
   isLongRunningSeasonalDrop,
   selectRecentPastDropsPreview,
   type DropScheduleEntry,
 } from "@objekt-stats/stats";
+import { DataTime, useLiveRefresh } from "./DataTime";
 
 export interface DropSchedulePanelData {
   serverNowIso: string;
   lastSyncedAt: string | null;
+  failed: boolean;
+  stale: boolean;
+  changes: { name: string; cancelled: boolean }[];
   featuredActive: DropScheduleEntry | null;
   active: DropScheduleEntry[];
   upcoming: DropScheduleEntry[];
   past: DropScheduleEntry[];
 }
+type Tab = "overview" | "active" | "upcoming" | "past";
 
-const EVENT_TYPE_LABEL: Record<string, string> = {
-  shop: "Shop",
-  seasonal: "Seasonal",
-  tour: "Tour",
-  merch: "Merch / Pass+",
-  offline: "Offline",
-  promotional: "Promo",
-  album: "Album",
-};
-
-function typeLabel(eventType: string): string {
-  return EVENT_TYPE_LABEL[eventType.toLowerCase()] ?? eventType;
+function EventLink({ item }: { item: DropScheduleEntry }) {
+  return item.linkedRoundSlug ? (
+    <Link
+      to="/rounds/$slug"
+      params={{ slug: item.linkedRoundSlug }}
+      className="hover:underline underline-offset-4"
+    >
+      {item.name}{" "}
+      <ChevronRight
+        aria-hidden
+        className="inline size-[1em] text-[var(--accent)]"
+      />
+    </Link>
+  ) : (
+    item.name
+  );
 }
 
-function formatBuyerLabel(buyers: number, isFloor?: boolean): string {
-  return `${buyers.toLocaleString()}${isFloor ? "+" : ""} buyers`;
+function Counts({ item }: { item: DropScheduleEntry }) {
+  if (!item.linkedRoundSlug) return <span>Awaiting indexed release</span>;
+  return (
+    <span className="tabular-nums">
+      {item.linkedRoundMints?.toLocaleString()} mints ·{" "}
+      {item.linkedRoundBuyers?.toLocaleString()}
+      {item.linkedRoundBuyersIsFloor ? "+" : ""} est. wallets
+    </span>
+  );
+}
+
+function Post({ item }: { item: DropScheduleEntry }) {
+  return item.twitterUrl?.startsWith("https://") ? (
+    <a
+      href={item.twitterUrl}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1 text-xs text-zinc-300 hover:text-white hover:underline"
+    >
+      Announcement <ArrowUpRight size={13} />
+    </a>
+  ) : null;
+}
+
+function DropRow({
+  item,
+  now,
+  expanded,
+}: {
+  item: DropScheduleEntry;
+  now: number;
+  expanded: boolean;
+}) {
+  const left = formatDropCountdown(
+    item.status === "active"
+      ? item.endAt
+      : item.status === "upcoming"
+        ? item.startAt
+        : null,
+    now,
+  );
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/[0.07] px-4 py-3 sm:px-5">
+      <div className="min-w-0 flex-auto basis-52">
+        <div className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium text-zinc-100">
+          <span className="min-w-0 break-words">
+            <EventLink item={item} />
+          </span>
+          <span className="text-xs font-normal capitalize text-zinc-400">
+            {item.eventType.replaceAll("_", " ")}
+          </span>
+        </div>
+        <div className="mt-1 text-xs leading-5 text-zinc-400">
+          <Counts item={item} />
+        </div>
+        {expanded && item.description && (
+          <p className="mt-1 whitespace-pre-line break-words text-xs leading-relaxed text-zinc-400">
+            {item.description}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-zinc-400 sm:flex-col sm:items-end">
+        <span>{formatDropWindow(item.startAt, item.endAt, now)} UTC</span>
+        {left && (
+          <span className="tabular-nums text-zinc-100">
+            {item.status === "active" ? left + " left" : "In " + left}
+          </span>
+        )}
+        <Post item={item} />
+      </div>
+    </li>
+  );
+}
+
+// A decorative card back, independent of release imagery or member identity.
+function CardBack() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="pointer-events-none absolute -right-2 top-2 h-28 w-24 opacity-65 max-[360px]:hidden sm:-right-4 sm:h-48 sm:w-44"
+      viewBox="0 0 180 200"
+      fill="none"
+    >
+      {[22, 9, -5].map((angle, i) => (
+        <g
+          key={angle}
+          transform={`translate(${50 - i * 17} ${28 - i * 6}) rotate(${angle} 50 75)`}
+        >
+          <rect
+            width="100"
+            height="148"
+            rx="10"
+            fill="#141e30"
+            stroke="var(--accent)"
+            strokeWidth="1.3"
+          />
+          <rect
+            x="5"
+            y="5"
+            width="90"
+            height="138"
+            rx="7"
+            fill="var(--tint)"
+            stroke="var(--accent)"
+            strokeOpacity=".38"
+          />
+          {Array.from({ length: 16 }, (_, k) => (
+            <ellipse
+              key={k}
+              cx="50"
+              cy="74"
+              rx="17"
+              ry="40"
+              transform={`rotate(${k * 11.25} 50 74)`}
+              stroke="var(--accent)"
+              strokeOpacity=".82"
+              strokeWidth=".8"
+            />
+          ))}
+          <path
+            d="M50 56Q50 74 68 74Q50 74 50 92Q50 74 32 74Q50 74 50 56"
+            fill="white"
+          />
+          <path
+            d="M14 15h15M14 19h8M71 133h15M78 129h8"
+            stroke="var(--accent)"
+            strokeWidth="1.5"
+          />
+        </g>
+      ))}
+    </svg>
+  );
 }
 
 export function DropSchedulePanel({
   schedule,
-  accentColor,
 }: {
   schedule: DropSchedulePanelData;
-  accentColor: string;
 }) {
-  const [tab, setTab] = useState<"overview" | "active" | "upcoming" | "past">(
-    "overview",
-  );
-  const [showMath, setShowMath] = useState(false);
-
-  // Hydration-safe ticking clock: initializes from serverNowIso so SSR & initial render match
-  const [nowMs, setNowMs] = useState<number>(() => {
-    const parsed = Date.parse(schedule.serverNowIso);
-    return Number.isNaN(parsed) ? 0 : parsed;
-  });
-
+  const [tab, setTab] = useState<Tab>("overview");
+  const [now, setNow] = useState(() => Date.parse(schedule.serverNowIso));
   useEffect(() => {
-    setNowMs(Date.now());
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1_000);
-    return () => window.clearInterval(id);
+    let timer: number | undefined;
+    function resume() {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      setNow(Date.now());
+      timer = window.setInterval(() => setNow(Date.now()), 1000);
+    }
+    resume();
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
   }, []);
-
-  if (
-    schedule.active.length === 0 &&
-    schedule.upcoming.length === 0 &&
-    schedule.past.length === 0
-  ) {
-    return null;
-  }
-
-  const featured = schedule.featuredActive;
-  const featuredIsSeason = featured
-    ? isLongRunningSeasonalDrop(featured)
-    : false;
-  const secondaryActive = schedule.active.slice(1, 3);
-  const featuredCountdown = featured?.endAt
-    ? formatDropCountdown(featured.endAt, nowMs, { includeSeconds: true })
-    : null;
-  const featuredProgress = featured
-    ? computeDropProgressPct(featured.startAt, featured.endAt, nowMs)
-    : null;
-  const recentPastPreview = selectRecentPastDropsPreview(schedule.past, 3);
-  const hasUpcoming = schedule.upcoming.length > 0;
-
+  const entries = [...schedule.active, ...schedule.upcoming, ...schedule.past];
+  const current = classifyDropSchedule(entries, now);
+  const boundary = entries
+    .flatMap((e) => [Date.parse(e.startAt ?? ""), Date.parse(e.endAt ?? "")])
+    .filter((t) => t > Date.parse(schedule.serverNowIso))
+    .sort((a, b) => a - b)[0];
+  useLiveRefresh(schedule.active.length > 0, boundary);
+  const item = current.featuredActive ?? current.upcoming[0];
+  const opening = item?.status === "upcoming";
+  const target = item && (opening ? item.startAt : item.endAt);
+  const left = formatDropCountdown(target ?? null, now, {
+    includeSeconds: true,
+  });
+  const progress =
+    item && !opening
+      ? computeDropProgressPct(item.startAt, item.endAt, now)
+      : null;
+  const preview = [
+    ...current.active.slice(1, 3),
+    ...current.upcoming.slice(opening ? 1 : 0, opening ? 3 : 2),
+  ];
+  const stale =
+    schedule.stale ||
+    schedule.failed ||
+    (schedule.lastSyncedAt &&
+      now - Date.parse(schedule.lastSyncedAt) > 30 * 60_000);
   return (
-    <section className="rounded-lg border border-zinc-800/90 bg-[#121215] overflow-hidden">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 px-4 py-3 sm:px-5">
-        <div className="flex items-baseline gap-3">
-          <h2 className="text-sm font-semibold text-white">Drop Schedule</h2>
-          <button
-            type="button"
-            onClick={() => setShowMath((v) => !v)}
-            className="font-mono text-[11px] text-zinc-500 hover:text-zinc-200 transition-colors"
-          >
-            {showMath ? "Hide math" : "Math"}
-          </button>
-        </div>
-
-        <div className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs">
-          <TabButton
-            active={tab === "overview"}
-            onClick={() => setTab("overview")}
-            label="Overview"
-          />
-          <TabButton
-            active={tab === "active"}
-            onClick={() => setTab("active")}
-            label={`Active (${schedule.active.length})`}
-          />
-          <TabButton
-            active={tab === "upcoming"}
-            onClick={() => setTab("upcoming")}
-            label={`Upcoming (${schedule.upcoming.length})`}
-          />
-          <TabButton
-            active={tab === "past"}
-            onClick={() => setTab("past")}
-            label={`Past (${schedule.past.length})`}
-          />
+    <section
+      aria-label="Drop schedule"
+      className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-[#141519]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+          <CalendarDays size={16} className="text-[var(--accent)]" />
+          Drop schedule
+        </h2>
+        <div
+          role="group"
+          aria-label="Schedule views"
+          className="flex max-w-full flex-wrap gap-x-1 text-xs"
+        >
+          {(["overview", "active", "upcoming", "past"] as const).map((t) => (
+            <button
+              type="button"
+              key={t}
+              aria-pressed={tab === t}
+              onClick={() => setTab(t)}
+              className="min-h-9 rounded-md px-2 capitalize text-zinc-400 hover:text-white aria-pressed:bg-zinc-700/60 aria-pressed:text-white"
+            >
+              {t === "overview" ? "Now" : t + " " + current[t].length}
+            </button>
+          ))}
         </div>
       </div>
-
-      {showMath && (
-        <div className="border-b border-zinc-800/70 bg-[#0d0d10] px-4 py-3 font-mono text-[11px] leading-relaxed text-zinc-400 space-y-1 sm:px-5">
-          <div>
-            <span className="text-zinc-200">Source:</span> Apollo{" "}
-            <span className="text-zinc-300">/events</span> schedule cached in D1
-            (30m TTL
-            {schedule.lastSyncedAt
-              ? ` · synced ${schedule.lastSyncedAt.slice(0, 16).replace("T", " ")} UTC`
-              : ""}
-            ).
-          </div>
-          <div>
-            <span className="text-zinc-200">Window rules:</span> Active ={" "}
-            <span className="text-zinc-300">start ≤ now &lt; end</span> (or
-            open-ended); Upcoming ={" "}
-            <span className="text-zinc-300">start &gt; now</span>; Past ={" "}
-            <span className="text-zinc-300">end ≤ now</span>. Seasonal runs
-            &gt;30 days display as{" "}
-            <span className="text-zinc-300">Active Season</span>.
-          </div>
-          {featured?.linkedRoundSlug && (
-            <div>
-              <span className="text-zinc-200">Linked round:</span>{" "}
-              <span className="text-zinc-300">{featured.linkedRoundSlug}</span>
-              {featured.linkedRoundMints
-                ? ` · ${featured.linkedRoundMints.toLocaleString()} primary mints`
-                : ""}
-              {featured.linkedRoundBuyers
-                ? ` · ${formatBuyerLabel(featured.linkedRoundBuyers, featured.linkedRoundBuyersIsFloor)}`
-                : ""}
-              {featured.linkedRoundBuyersIsFloor
-                ? " (+ = single-member lower bound from pre-ledger live sync)"
-                : " (exact deduplicated wallets)"}
-            </div>
-          )}
-        </div>
+      {stale && (
+        <p
+          role="status"
+          className="border-t border-amber-300/15 bg-amber-300/5 px-4 py-2 text-xs leading-5 text-amber-200 sm:px-5"
+        >
+          {schedule.failed ? "Schedule check failed. " : ""}
+          {entries.length
+            ? "Showing saved dates. Check the announcement for changes."
+            : "Schedule unavailable. Indexed releases are still searchable."}
+        </p>
       )}
-
-      {/* OVERVIEW TAB */}
-      {tab === "overview" && (
-        <div>
-          {/* Featured Current Drop / Active Season */}
-          {featured ? (
-            <div className="relative px-4 py-4 sm:px-5">
-              <span
-                className="absolute inset-y-0 left-0 w-[3px]"
-                style={{ backgroundColor: accentColor }}
-              />
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px]">
-                    <span className="uppercase tracking-wider text-zinc-200 font-semibold">
-                      {featuredIsSeason ? "Active Season" : "Current Drop"}
-                    </span>
-                    <span className="text-zinc-600">·</span>
-                    <span className="text-zinc-400">
-                      {typeLabel(featured.eventType)}
-                    </span>
-                    <span className="text-zinc-600">·</span>
-                    <span className="text-zinc-400">
-                      {formatDropWindow(featured.startAt, featured.endAt, nowMs)}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    {featured.linkedRoundSlug ? (
-                      <Link
-                        to="/rounds/$slug"
-                        params={{ slug: featured.linkedRoundSlug }}
-                        className="text-base sm:text-lg font-semibold text-white hover:underline decoration-zinc-500 underline-offset-4"
-                      >
-                        {featured.name}{" "}
-                        <span className="text-xs font-normal text-zinc-500">
-                          →
-                        </span>
-                      </Link>
-                    ) : (
-                      <p className="text-base sm:text-lg font-semibold text-white">
-                        {featured.name}
-                      </p>
-                    )}
-
-                    {featured.linkedRoundMints !== null &&
-                      featured.linkedRoundMints > 0 && (
-                        <span
-                          className="font-mono text-xs text-zinc-400 tabular-nums"
-                          title={
-                            featured.linkedRoundBuyersIsFloor
-                              ? `${featured.linkedRoundMints.toLocaleString()} mints in ${featured.linkedRoundSlug}; buyer count is a single-member lower bound (≥${featured.linkedRoundBuyers?.toLocaleString()} wallets)`
-                              : `${featured.linkedRoundMints.toLocaleString()} mints across ${featured.linkedRoundBuyers?.toLocaleString() ?? 0} distinct wallets in ${featured.linkedRoundSlug}`
-                          }
-                        >
-                          {featured.linkedRoundMints.toLocaleString()} mints
-                          {featured.linkedRoundBuyers
-                            ? ` · ${formatBuyerLabel(featured.linkedRoundBuyers, featured.linkedRoundBuyersIsFloor)}`
-                            : ""}
-                        </span>
-                      )}
-                  </div>
+      {tab === "overview" ? (
+        <>
+          {item ? (
+            <div className="relative isolate overflow-hidden border-t border-white/5 bg-[linear-gradient(105deg,var(--tint),transparent)] px-4 py-5 sm:px-5">
+              <CardBack />
+              <div className="relative space-y-2.5 min-[361px]:mr-16 sm:mr-36">
+                <div className="flex items-center gap-2 text-xs font-medium text-[var(--accent)]">
+                  <span className="size-1.5 rounded-full bg-current" />
+                  {opening
+                    ? "Next drop"
+                    : isLongRunningSeasonalDrop(item)
+                      ? "Active season"
+                      : "Current drop"}
+                  <span aria-hidden>·</span>
+                  <span className="capitalize">
+                    {item.eventType.replaceAll("_", " ")}
+                  </span>
                 </div>
-
-                <div className="flex items-end justify-between gap-4 sm:flex-col sm:items-end sm:gap-1 shrink-0">
-                  {featuredCountdown ? (
-                    <div className="text-left sm:text-right">
-                      <div className="font-mono text-lg sm:text-xl font-semibold tracking-tight text-white tabular-nums">
-                        {featuredCountdown}
-                      </div>
-                      <div className="font-mono text-[11px] text-zinc-500">
-                        {featured.endAt
-                          ? `ends ${formatShortUtcDate(featured.endAt)} UTC`
-                          : "remaining"}
-                      </div>
-                    </div>
-                  ) : (
-                    <span className="font-mono text-xs text-zinc-400">
-                      Ongoing
+                <h3 className="text-balance text-xl font-semibold leading-tight tracking-tight text-white sm:text-2xl">
+                  <EventLink item={item} />
+                </h3>
+                <div className="text-sm text-zinc-300">
+                  <Counts item={item} />
+                </div>
+                <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-zinc-300">
+                  {left && (
+                    <span>
+                      {opening ? "Starts in" : "Ends in"}{" "}
+                      <strong className="ml-1 font-mono text-base font-medium tabular-nums text-white">
+                        {left}
+                      </strong>
                     </span>
                   )}
-
-                  {featured.twitterUrl && (
-                    <a
-                      href={featured.twitterUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs text-zinc-500 hover:text-zinc-200 transition-colors"
-                    >
-                      Announcement ↗
-                    </a>
-                  )}
+                  <span>
+                    {formatDropWindow(item.startAt, item.endAt, now)} UTC
+                  </span>
                 </div>
+                <Post item={item} />
               </div>
-
-              {featuredProgress !== null && (
-                <div className="mt-3 h-1 w-full overflow-hidden rounded-[1px] bg-zinc-800/90">
+              {progress !== null && (
+                <div className="mt-4 sm:mr-36 h-1 overflow-hidden rounded-full bg-zinc-700">
                   <div
-                    className="h-full transition-all"
-                    style={{
-                      width: `${featuredProgress}%`,
-                      backgroundColor: accentColor,
-                    }}
+                    className="h-full bg-[var(--accent)]"
+                    style={{ width: progress + "%" }}
                   />
                 </div>
               )}
-
-              {secondaryActive.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-zinc-800/60 pt-2.5 text-xs text-zinc-400">
-                  <span className="font-mono text-[11px] uppercase tracking-wide text-zinc-500">
-                    Also active:
-                  </span>
-                  {secondaryActive.map((item) => {
-                    const left = item.endAt
-                      ? formatDropCountdown(item.endAt, nowMs)
-                      : null;
-                    return (
-                      <span
-                        key={item.slug}
-                        className="inline-flex items-baseline gap-1.5"
-                      >
-                        {item.linkedRoundSlug ? (
-                          <Link
-                            to="/rounds/$slug"
-                            params={{ slug: item.linkedRoundSlug }}
-                            className="text-zinc-200 hover:text-white hover:underline"
-                          >
-                            {item.name}
-                          </Link>
-                        ) : (
-                          <span className="text-zinc-200">{item.name}</span>
-                        )}
-                        {left && (
-                          <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                            ({left} left)
-                          </span>
-                        )}
-                      </span>
-                    );
-                  })}
-                  {schedule.active.length > 3 && (
-                    <button
-                      type="button"
-                      onClick={() => setTab("active")}
-                      className="text-zinc-400 hover:text-white transition-colors"
-                    >
-                      +{schedule.active.length - 3} more
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
           ) : (
-            <div className="px-4 py-4 text-xs text-zinc-400 sm:px-5">
-              No active Objekt drop right now.
-            </div>
-          )}
-
-          {/* Upcoming & Recent Past — collapses to full-width 3-col Recent Past when Upcoming is empty */}
-          {hasUpcoming ? (
-            <div className="grid border-t border-zinc-800/80 md:grid-cols-2 md:divide-x divide-zinc-800/80">
-              {/* Upcoming Column */}
-              <div>
-                <div className="flex items-center justify-between border-b border-zinc-800/60 bg-[#0f0f12] px-4 py-1.5 sm:px-5">
-                  <span className="font-mono text-[11px] uppercase tracking-wide text-zinc-500">
-                    Upcoming Drops
-                  </span>
-                  {schedule.upcoming.length > 3 && (
-                    <button
-                      type="button"
-                      onClick={() => setTab("upcoming")}
-                      className="text-[11px] text-zinc-400 hover:text-white"
-                    >
-                      All ({schedule.upcoming.length}) →
-                    </button>
-                  )}
-                </div>
-
-                <div className="divide-y divide-zinc-800/60">
-                  {schedule.upcoming.slice(0, 3).map((item) => {
-                    const until = item.startAt
-                      ? formatDropCountdown(item.startAt, nowMs, {
-                          includeSeconds: true,
-                        })
-                      : null;
-                    return (
-                      <div
-                        key={item.slug}
-                        className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-xs sm:px-5"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-medium text-zinc-100 truncate">
-                            {item.name}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                            {typeLabel(item.eventType)} · Starts{" "}
-                            {formatShortUtcDate(item.startAt) ?? "TBA"}
-                          </p>
-                        </div>
-                        {until && (
-                          <span className="font-mono text-xs text-zinc-200 tabular-nums shrink-0">
-                            in {until}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Recent Past Column */}
-              <div className="border-t border-zinc-800/80 md:border-t-0">
-                <div className="flex items-center justify-between border-b border-zinc-800/60 bg-[#0f0f12] px-4 py-1.5 sm:px-5">
-                  <span className="font-mono text-[11px] uppercase tracking-wide text-zinc-500">
-                    Recent Past Drops
-                  </span>
-                  {schedule.past.length > 3 && (
-                    <button
-                      type="button"
-                      onClick={() => setTab("past")}
-                      className="text-[11px] text-zinc-400 hover:text-white"
-                    >
-                      All ({schedule.past.length}) →
-                    </button>
-                  )}
-                </div>
-
-                <div className="divide-y divide-zinc-800/60">
-                  {recentPastPreview.map((item) => (
-                    <PastDropRow key={item.slug} item={item} nowMs={nowMs} />
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : (
-            recentPastPreview.length > 0 && (
-              <div className="border-t border-zinc-800/80">
-                <div className="flex items-center justify-between border-b border-zinc-800/60 bg-[#0f0f12] px-4 py-1.5 sm:px-5">
-                  <span className="font-mono text-[11px] uppercase tracking-wide text-zinc-500">
-                    Recent Past Drops
-                  </span>
-                  {schedule.past.length > 3 && (
-                    <button
-                      type="button"
-                      onClick={() => setTab("past")}
-                      className="text-[11px] text-zinc-400 hover:text-white"
-                    >
-                      All ({schedule.past.length}) →
-                    </button>
-                  )}
-                </div>
-                <div className="grid divide-y divide-zinc-800/60 md:grid-cols-3 md:divide-y-0 md:divide-x">
-                  {recentPastPreview.map((item) => (
-                    <PastDropRow key={item.slug} item={item} nowMs={nowMs} />
-                  ))}
-                </div>
-              </div>
+            !stale && (
+              <p className="p-5 text-sm text-zinc-400">
+                No active or upcoming drops listed.
+              </p>
             )
           )}
-        </div>
+          <ul>
+            {(preview.length
+              ? preview
+              : selectRecentPastDropsPreview(current.past, 2)
+            ).map((e) => (
+              <DropRow key={e.slug} item={e} now={now} expanded={false} />
+            ))}
+          </ul>
+        </>
+      ) : current[tab].length ? (
+        <ul className="max-h-[32rem] overflow-y-auto">
+          {current[tab].map((e) => (
+            <DropRow key={e.slug} item={e} now={now} expanded />
+          ))}
+        </ul>
+      ) : (
+        <p className="p-5 text-sm text-zinc-400">No {tab} drops listed.</p>
       )}
-
-      {/* FULL LIST TABS (ACTIVE / UPCOMING / PAST) */}
-      {tab !== "overview" && (
-        <DropListTable
-          entries={
-            tab === "active"
-              ? schedule.active
-              : tab === "upcoming"
-                ? schedule.upcoming
-                : schedule.past
-          }
-          mode={tab}
-          nowMs={nowMs}
-        />
-      )}
-    </section>
-  );
-}
-
-function PastDropRow({
-  item,
-  nowMs,
-}: {
-  item: DropScheduleEntry;
-  nowMs: number;
-}) {
-  return (
-    <div className="flex items-baseline justify-between gap-3 px-4 py-2.5 text-xs sm:px-5">
-      <div className="min-w-0">
-        {item.linkedRoundSlug ? (
-          <Link
-            to="/rounds/$slug"
-            params={{ slug: item.linkedRoundSlug }}
-            className="font-medium text-zinc-200 hover:text-white hover:underline truncate block"
-          >
-            {item.name}
-          </Link>
-        ) : (
-          <p className="font-medium text-zinc-300 truncate">{item.name}</p>
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-3 border-t border-zinc-800 px-4 py-1.5 sm:px-5">
+        {schedule.lastSyncedAt && (
+          <DataTime label="Apollo" iso={schedule.lastSyncedAt} />
         )}
-        <p
-          className="mt-0.5 font-mono text-[11px] text-zinc-500"
-          title={
-            item.linkedRoundSlug
-              ? `${item.linkedRoundSlug}: ${item.linkedRoundMints?.toLocaleString() ?? 0} mints${item.linkedRoundBuyersIsFloor ? " (single-member lower bound)" : ""}`
-              : "No on-chain round minted for this promo/offline event"
-          }
-        >
-          {typeLabel(item.eventType)}
-          {item.linkedRoundBuyers
-            ? ` · ${formatBuyerLabel(item.linkedRoundBuyers, item.linkedRoundBuyersIsFloor)}`
-            : ""}
-        </p>
+        <details className="text-xs leading-5 text-zinc-400">
+          <summary className="cursor-pointer py-2 hover:text-white">
+            Schedule details
+            {schedule.changes.length
+              ? " · " + schedule.changes.length + " changes"
+              : ""}
+          </summary>
+          <p className="pb-2">
+            The Worker checks Apollo about every 30 minutes. A drop runs from
+            its listed start until its end. Open-ended seasons can remain
+            active. A stats link requires one release with the same event ID.
+            Wallet counts are estimates. A + indicates a possible lower bound.
+          </p>
+          {schedule.changes.map((e) => (
+            <p key={e.name}>
+              {e.name} · {e.cancelled ? "Cancelled" : "No longer listed"}
+            </p>
+          ))}
+        </details>
       </div>
-      <span className="font-mono text-[11px] text-zinc-500 tabular-nums shrink-0">
-        {formatDropWindow(item.startAt, item.endAt, nowMs)}
-      </span>
-    </div>
-  );
-}
-
-function TabButton({
-  active,
-  onClick,
-  label,
-}: {
-  active: boolean;
-  onClick: () => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
-        active
-          ? "bg-zinc-800 text-white"
-          : "text-zinc-400 hover:text-zinc-100"
-      }`}
-    >
-      {label}
-    </button>
-  );
-}
-
-function DropListTable({
-  entries,
-  mode,
-  nowMs,
-}: {
-  entries: DropScheduleEntry[];
-  mode: "active" | "upcoming" | "past";
-  nowMs: number;
-}) {
-  if (entries.length === 0) {
-    return (
-      <div className="px-4 py-5 text-xs text-zinc-500 sm:px-5">
-        {mode === "upcoming"
-          ? "No upcoming drops announced yet."
-          : mode === "active"
-            ? "No active drops right now."
-            : "No past drops recorded yet."}
-      </div>
-    );
-  }
-
-  return (
-    <div className="divide-y divide-zinc-800/60">
-      {entries.map((item) => {
-        const countdown =
-          mode === "active" && item.endAt
-            ? formatDropCountdown(item.endAt, nowMs, { includeSeconds: true })
-            : mode === "upcoming" && item.startAt
-              ? formatDropCountdown(item.startAt, nowMs, {
-                  includeSeconds: true,
-                })
-              : null;
-
-        return (
-          <div
-            key={item.slug}
-            className="flex flex-col gap-1.5 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5 hover:bg-zinc-900/50 transition-colors"
-          >
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                {item.linkedRoundSlug ? (
-                  <Link
-                    to="/rounds/$slug"
-                    params={{ slug: item.linkedRoundSlug }}
-                    className="text-sm font-medium text-zinc-100 hover:text-white hover:underline"
-                  >
-                    {item.name}
-                  </Link>
-                ) : (
-                  <span className="text-sm font-medium text-zinc-100">
-                    {item.name}
-                  </span>
-                )}
-                <span className="font-mono text-[11px] text-zinc-500">
-                  {typeLabel(item.eventType)}
-                </span>
-                {item.linkedRoundBuyers ? (
-                  <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                    ·{" "}
-                    {formatBuyerLabel(
-                      item.linkedRoundBuyers,
-                      item.linkedRoundBuyersIsFloor,
-                    )}
-                  </span>
-                ) : null}
-              </div>
-              {item.description && (
-                <p className="text-zinc-500 line-clamp-1">{item.description}</p>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums shrink-0">
-              <span className="text-zinc-400">
-                {formatDropWindow(item.startAt, item.endAt, nowMs)}
-              </span>
-
-              {countdown && (
-                <span className="text-zinc-100 font-semibold">
-                  {mode === "upcoming" ? `in ${countdown}` : `${countdown} left`}
-                </span>
-              )}
-
-              {item.linkedRoundSlug && (
-                <Link
-                  to="/rounds/$slug"
-                  params={{ slug: item.linkedRoundSlug }}
-                  className="font-sans text-zinc-300 hover:text-white underline decoration-zinc-700 underline-offset-2"
-                >
-                  Stats →
-                </Link>
-              )}
-
-              {item.twitterUrl && (
-                <a
-                  href={item.twitterUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-sans text-zinc-500 hover:text-zinc-200"
-                >
-                  Post ↗
-                </a>
-              )}
-            </div>
-          </div>
-        );
-      })}
-    </div>
+    </section>
   );
 }

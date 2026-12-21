@@ -1,4 +1,7 @@
-import { Link } from "@tanstack/react-router";
+import { DataTime } from "./DataTime";
+import { ReleaseSearch, ClassMark } from "./ReleaseSearch";
+import { classLabel, releaseType } from "../lib/catalog";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import {
   DropSchedulePanel,
@@ -151,8 +154,9 @@ export interface OverviewData {
     totalTokensIndexed: number;
     updatedAt?: string | null;
   }>;
-  abstractLagMinutes?: number | null;
-  abstractSyncStalled?: boolean;
+  baseLagMinutes?: number | null;
+  baseSyncStalled?: boolean;
+  baseCatchingUp?: boolean;
   calcMeta?: {
     minLeaderboardBuyers: number;
     qualifyingPopularityRoundCount: number;
@@ -164,6 +168,7 @@ export interface OverviewData {
     randomPackRoundCount?: number;
     collectionCount: number;
     totalMints: number;
+    unitMints?: number;
     paidDigitalMints?: number;
     totalSpins?: number;
     estGrossUsd: number;
@@ -231,7 +236,7 @@ function groupOverviewRounds(
   const paid = rounds.filter(
     (r) => r.includeInPopularity || r.saleMechanic === "solo_select",
   );
-  const source = paid.length > 0 ? paid : rounds;
+  const source = paid;
 
   const groups: Array<{
     key: string;
@@ -274,8 +279,8 @@ function groupOverviewRounds(
     const cardTag = formatCardRangeTag(g.cards);
     const displayTitle =
       g.cards.length > 1
-        ? (lead.apolloEventName?.trim() ||
-            lead.title.replace(/\s*\([^)]*\)\s*$/, "").trim())
+        ? lead.apolloEventName?.trim() ||
+          lead.title.replace(/\s*\([^)]*\)\s*$/, "").trim()
         : lead.title;
     const buyersHasPlus =
       Boolean(lead.isBuyersLowerBound) || g.cards.length > 1;
@@ -292,20 +297,6 @@ function groupOverviewRounds(
       startAt: lead.startAt,
     };
   });
-}
-
-function formatSyncAge(
-  lagMinutes: number | null | undefined,
-  isStalled = false,
-): string {
-  if (lagMinutes === null || lagMinutes === undefined) return "Live sync";
-  if (isStalled) {
-    if (lagMinutes < 60) return `Sync stalled · ${lagMinutes}m behind`;
-    return `Sync stalled · ${(lagMinutes / 60).toFixed(1)}h behind`;
-  }
-  if (lagMinutes <= 1) return "Synced just now";
-  if (lagMinutes < 60) return `Synced ${lagMinutes}m ago`;
-  return `Syncing · ${(lagMinutes / 60).toFixed(1)}h behind`;
 }
 
 function MathToggle({
@@ -335,6 +326,7 @@ export function OverviewView({
   data: OverviewData;
   artistSlug: "triples" | "artms";
 }) {
+  const navigate = useNavigate();
   const [sortKey, setSortKey] = useState<MemberSortKey>("index");
   const [showHeroMath, setShowHeroMath] = useState(false);
   const [showDemandMath, setShowDemandMath] = useState(false);
@@ -351,7 +343,9 @@ export function OverviewView({
   const randomPackRounds = data.totals.randomPackRoundCount ?? 0;
   const otherNonRankedRounds = Math.max(
     0,
-    data.totals.roundCount - data.totals.popularityRoundCount - randomPackRounds,
+    data.totals.roundCount -
+      data.totals.popularityRoundCount -
+      randomPackRounds,
   );
 
   // Compute canonical Demand Index rank (1..N) once so it stays visible even when sorted by S1–S24
@@ -362,7 +356,8 @@ export function OverviewView({
         (a, b) =>
           (b.stats?.avgBuyersRelativeIndex ?? 0) -
             (a.stats?.avgBuyersRelativeIndex ?? 0) ||
-          (b.allTime?.uniquePaidBuyers ?? 0) - (a.allTime?.uniquePaidBuyers ?? 0),
+          (b.allTime?.uniquePaidBuyers ?? 0) -
+            (a.allTime?.uniquePaidBuyers ?? 0),
       );
     const map = new Map<string, number>();
     byIdx.forEach((m, idx) => map.set(m.id, idx + 1));
@@ -379,14 +374,16 @@ export function OverviewView({
       }
       if (sortKey === "buyers") {
         return (
-          (b.allTime?.uniquePaidBuyers ?? 0) - (a.allTime?.uniquePaidBuyers ?? 0) ||
+          (b.allTime?.uniquePaidBuyers ?? 0) -
+            (a.allTime?.uniquePaidBuyers ?? 0) ||
           (b.allTime?.paidMints ?? 0) - (a.allTime?.paidMints ?? 0)
         );
       }
       if (sortKey === "purchased") {
         return (
           (b.allTime?.paidMints ?? 0) - (a.allTime?.paidMints ?? 0) ||
-          (b.allTime?.uniquePaidBuyers ?? 0) - (a.allTime?.uniquePaidBuyers ?? 0)
+          (b.allTime?.uniquePaidBuyers ?? 0) -
+            (a.allTime?.uniquePaidBuyers ?? 0)
         );
       }
       if (sortKey === "spun") {
@@ -420,66 +417,96 @@ export function OverviewView({
       ? (totalSpins / data.totals.totalMints) * 100
       : 0;
   const paidDigitalMints = data.totals.paidDigitalMints ?? 0;
-  const liveChain =
-    data.syncState.find((s) => s.chain === "base") ??
-    data.syncState.find((s) => s.chain === "abstract");
-  const liveChainLabel = liveChain?.chain === "base" ? "Base" : "Abstract";
-  const isSyncStalled = Boolean(data.abstractSyncStalled);
-  const isCatchingUp =
-    !isSyncStalled &&
-    data.abstractLagMinutes !== null &&
-    data.abstractLagMinutes !== undefined &&
-    data.abstractLagMinutes >= 30;
+  const liveChain = data.syncState.find((s) => s.chain === "base");
+  const isSyncStalled = !liveChain || Boolean(data.baseSyncStalled);
+  const isCatchingUp = !isSyncStalled && Boolean(data.baseCatchingUp);
 
   const memberOrderLabel = isArtms ? "A1–A5" : "S1–S24";
 
   return (
-    <div className="space-y-8">
-      {/* Compact Editorial Header + Fan-Readable Hero Stats */}
-      <header className="border-b border-zinc-800/90 pb-6 space-y-5">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-baseline sm:justify-between">
-          <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              {artistName}{" "}
-              <span className="font-normal text-zinc-400">Objekt Stats</span>
-            </h1>
-            <p className="text-sm text-zinc-400">
-              Live on-chain COSMO buyer, mint, Spin, and member demand analytics
-              across Polygon, Abstract, and Base.
-            </p>
-          </div>
-
-          <div
-            className="inline-flex items-center gap-2 font-mono text-xs text-zinc-400 shrink-0"
-            title={
-              liveChain
-                ? `${liveChainLabel} block #${liveChain.lastIndexedBlock.toLocaleString()} (${liveChain.lastIndexedTimestamp ?? ""})`
-                : "Live Base chain indexer"
+    <div className="space-y-6">
+      <div className="space-y-5">
+        <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+            {artistName}{" "}
+            <span className="font-normal text-zinc-400">Objekt Stats</span>
+          </h1>
+          <DataTime
+            iso={liveChain?.lastIndexedTimestamp}
+            status={
+              isSyncStalled ? "degraded" : isCatchingUp ? "catching_up" : "ok"
             }
+          />
+        </header>
+        <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
+          {data.dropSchedule && (
+            <DropSchedulePanel schedule={data.dropSchedule} />
+          )}
+          <section
+            aria-label="Release finder"
+            className="min-w-0 rounded-xl border border-zinc-800 bg-[#141519] px-4 py-4 sm:px-5"
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                isSyncStalled
-                  ? "bg-rose-400"
-                  : isCatchingUp
-                    ? "bg-amber-400"
-                    : "bg-emerald-500/80"
-              }`}
-            />
-            <span
-              className={
-                isSyncStalled
-                  ? "text-rose-400/90"
-                  : isCatchingUp
-                    ? "text-amber-400/90"
-                    : "text-zinc-400"
+            <ReleaseSearch
+              artist={artistSlug}
+              members={data.members}
+              submit={(q) =>
+                void navigate({
+                  to: "/rounds",
+                  search: { ...searchParam, q: q || undefined },
+                })
               }
-            >
-              {liveChainLabel} · {formatSyncAge(data.abstractLagMinutes, isSyncStalled)}
-            </span>
-          </div>
+            />
+            <div className="mb-1 mt-4 flex items-center justify-between gap-3">
+              <h2 className="text-sm font-semibold text-white">
+                Latest releases
+              </h2>
+              <Link
+                to="/rounds"
+                search={searchParam}
+                className="py-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                View all {data.totals.roundCount.toLocaleString()} →
+              </Link>
+            </div>
+            <ul className="divide-y divide-zinc-800/80">
+              {data.rounds.slice(0, 4).map((r) => (
+                <li key={r.slug}>
+                  <Link
+                    to="/rounds/$slug"
+                    params={{ slug: r.slug }}
+                    className="group flex min-h-[60px] items-center gap-2.5 py-2"
+                  >
+                    <ClassMark name={classLabel(r.objektClass)} />
+                    <div className="min-w-0 flex-1">
+                      <div className="line-clamp-2 break-words text-sm font-medium text-zinc-100 group-hover:text-[var(--accent)]">
+                        {r.title}
+                      </div>
+                      <div className="mt-0.5 text-xs text-zinc-400">
+                        {releaseType(r.saleMechanic)} · {r.startAt.slice(0, 10)}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right text-xs tabular-nums text-zinc-400">
+                      <span className="block font-mono text-sm font-medium text-zinc-100">
+                        {r.totalMints.toLocaleString()}
+                      </span>
+                      mints
+                    </div>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            {!data.rounds.length && (
+              <p className="py-3 text-sm text-zinc-400">
+                No releases indexed yet.
+              </p>
+            )}
+          </section>
         </div>
-
+      </div>
+      <section
+        aria-label="Artist totals"
+        className="space-y-4 rounded-xl border border-zinc-800 bg-[#121215] px-4 py-4 sm:px-5"
+      >
         <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 pt-1">
           <div className="flex flex-wrap items-baseline gap-x-8 gap-y-3">
             {data.totals.uniquePaidBuyers !== null &&
@@ -496,6 +523,11 @@ export function OverviewView({
                       <span className="text-xs text-zinc-500 tabular-nums">
                         paid wallets
                       </span>
+                    </div>
+                    <div className="mt-1 text-xs text-zinc-400">
+                      {data.totals.buyersSnapshotAt
+                        ? `Snapshot · ${data.totals.buyersSnapshotAt.slice(0, 10)} UTC`
+                        : "Snapshot date unavailable"}
                     </div>
                   </div>
                   <div className="hidden sm:block h-8 w-px bg-zinc-800/90 self-center" />
@@ -590,8 +622,9 @@ export function OverviewView({
                   <span className="text-zinc-300">
                     {(data.totals.uniqueAllMinters ?? 0).toLocaleString()}
                   </span>{" "}
-                  distinct wallets incl. free Welcome, SCO, promos &amp; physical
-                  scans), deduplicated across Polygon + Abstract through block{" "}
+                  distinct wallets incl. free Welcome, SCO, promos &amp;
+                  physical scans), deduplicated across Polygon + Abstract
+                  through block{" "}
                   <span className="text-zinc-300">
                     #{(data.totals.buyersSnapshotBlock ?? 0).toLocaleString()}
                   </span>
@@ -611,8 +644,16 @@ export function OverviewView({
               <span className="text-zinc-200">
                 {data.totals.totalMints.toLocaleString()}
               </span>{" "}
-              total ({paidDigitalMints.toLocaleString()} paid digital primary
-              mints).
+              total ({paidDigitalMints.toLocaleString()} classified as paid
+              digital mints).
+              {data.totals.unitMints ? (
+                <>
+                  {" "}
+                  This includes {data.totals.unitMints.toLocaleString()} Unit
+                  mints counted once in supply and excluded from individual
+                  member rankings.
+                </>
+              ) : null}
             </div>
             {totalSpins > 0 && (
               <div>
@@ -647,8 +688,8 @@ export function OverviewView({
             </div>
             {liveChain && (
               <div>
-                <span className="text-zinc-200">Indexer Cursor:</span>{" "}
-                {liveChainLabel} block{" "}
+                <span className="text-zinc-200">Indexer Cursor:</span> Base
+                block{" "}
                 <span className="text-zinc-300">
                   #{liveChain.lastIndexedBlock.toLocaleString()}
                 </span>
@@ -660,17 +701,7 @@ export function OverviewView({
             )}
           </div>
         )}
-      </header>
-
-      {/* Live Drop Schedule (Current Drop / Active Season + Countdown, Upcoming, Recent Past) */}
-      {data.dropSchedule && (
-        <DropSchedulePanel
-          schedule={data.dropSchedule}
-          accentColor={
-            data.artist?.accentColor ?? (isArtms ? "#ED0090" : "#22AEFF")
-          }
-        />
-      )}
+      </section>
 
       {/* Full-Width All-Members Overview (Every Member Visible at a Glance) */}
       {sortedMembers.length > 0 ? (
@@ -679,7 +710,9 @@ export function OverviewView({
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <h2 className="text-base font-semibold text-white">
-                  {isArtms ? "ARTMS Member Overview" : "Member Overview (All 24)"}
+                  {isArtms
+                    ? "ARTMS Member Overview"
+                    : "Member overview · All 24"}
                 </h2>
                 <MathToggle
                   open={showDemandMath}
@@ -694,8 +727,9 @@ export function OverviewView({
                 </Link>
               </div>
               <p className="text-xs text-zinc-400">
-                All-time unique COSMO buyers, paid Objekts purchased, Spin burns,
-                and equal-footing Demand Index across member-select drops.
+                The demand index compares wallet counts with the release
+                average. 1.00× is average across participating members.
+                Purchases are estimates.
               </p>
             </div>
 
@@ -728,8 +762,8 @@ export function OverviewView({
           {showDemandMath && (
             <div className="border-b border-zinc-800/70 bg-[#0d0d10] px-4 py-3 font-mono text-[11px] leading-relaxed text-zinc-400 space-y-1 sm:px-5">
               <div>
-                <span className="text-zinc-200">Unique Buyers:</span> Exact
-                all-time COUNT(DISTINCT minter) across all paid digital FCO,
+                <span className="text-zinc-200">Unique Buyers:</span> Snapshot
+                of all-time COUNT(DISTINCT minter) across all paid digital FCO,
                 Motion, selectable DCO &amp; paid random/unit packs on Polygon +
                 Abstract (deduplicated through block #
                 {(data.totals.buyersSnapshotBlock ?? 0).toLocaleString()}).
@@ -744,18 +778,17 @@ export function OverviewView({
               <div>
                 <span className="text-zinc-200">Spun:</span> Live
                 SUM(collections.spun_count) transferred to COSMO Spin ·{" "}
-                <span className="text-zinc-300">%</span> = Spun ÷ All-Time Member
-                Mints (hover any row for paid-only spin rate).
+                <span className="text-zinc-300">%</span> = Spun ÷ All-Time
+                Member Mints (hover any row for paid-only spin rate).
               </div>
               <div>
-                <span className="text-zinc-200">Demand Index:</span> Equal-footing
-                AVG(member_buyers ÷ round_mean_buyers) across{" "}
+                <span className="text-zinc-200">Demand Index:</span>{" "}
+                Equal-footing AVG(member_buyers ÷ round_mean_buyers) across{" "}
                 <span className="text-zinc-300">
                   {qualifyingRounds.toLocaleString()}
                 </span>{" "}
-                member-select paid drops (≥{minBuyers} buyers · 1.00× = exact
-                round average; excludes random &amp; unit-random packs so every
-                member is judged fairly regardless of reveal date).
+                member-choice releases with at least {minBuyers} wallets. 1.00×
+                is the release average. Random packs are excluded.
               </div>
               {topByDemand && topByDemand.allTime && topByDemand.stats && (
                 <div>
@@ -763,7 +796,9 @@ export function OverviewView({
                     Worked check (#1 {topByDemand.name}):
                   </span>{" "}
                   <span className="text-zinc-300">
-                    {(topByDemand.allTime.uniquePaidBuyers ?? 0).toLocaleString()}
+                    {(
+                      topByDemand.allTime.uniquePaidBuyers ?? 0
+                    ).toLocaleString()}
                   </span>{" "}
                   unique buyers ·{" "}
                   <span className="text-zinc-300">
@@ -780,7 +815,8 @@ export function OverviewView({
                   </span>{" "}
                   spun · index{" "}
                   <span className="text-zinc-200">
-                    {(topByDemand.stats.avgBuyersRelativeIndex ?? 1).toFixed(3)}×
+                    {(topByDemand.stats.avgBuyersRelativeIndex ?? 1).toFixed(3)}
+                    ×
                   </span>{" "}
                   across {topByDemand.stats.roundsCount} ranked drops.
                 </div>
@@ -789,7 +825,7 @@ export function OverviewView({
           )}
 
           {/* Desktop Column Headers */}
-          <div className="hidden md:grid md:grid-cols-[2.25rem_minmax(150px,1.25fr)_minmax(105px,0.85fr)_minmax(105px,0.85fr)_minmax(135px,1fr)_minmax(190px,1.5fr)] items-center gap-3 border-b border-zinc-800/70 bg-[#0f0f12] px-5 py-2 font-mono text-[11px] uppercase tracking-wide text-zinc-500">
+          <div className="hidden lg:grid lg:grid-cols-[2.25rem_minmax(150px,1.25fr)_minmax(105px,0.85fr)_minmax(105px,0.85fr)_minmax(135px,1fr)_minmax(190px,1.5fr)] items-center gap-3 border-b border-zinc-800/70 bg-[#0f0f12] px-5 py-2 font-mono text-[11px] uppercase tracking-wide text-zinc-500">
             <span>#</span>
             <button
               type="button"
@@ -883,7 +919,7 @@ export function OverviewView({
                   className="group block px-4 py-2.5 transition-colors hover:bg-zinc-900/70 sm:px-5"
                 >
                   {/* Desktop Row */}
-                  <div className="hidden md:grid md:grid-cols-[2.25rem_minmax(150px,1.25fr)_minmax(105px,0.85fr)_minmax(105px,0.85fr)_minmax(135px,1fr)_minmax(190px,1.5fr)] items-center gap-3">
+                  <div className="hidden lg:grid lg:grid-cols-[2.25rem_minmax(150px,1.25fr)_minmax(105px,0.85fr)_minmax(105px,0.85fr)_minmax(135px,1fr)_minmax(190px,1.5fr)] items-center gap-3">
                     <span
                       className={`font-mono text-xs tabular-nums ${
                         displayRank === 1
@@ -974,7 +1010,7 @@ export function OverviewView({
                   </div>
 
                   {/* Mobile Card Row */}
-                  <div className="md:hidden space-y-2">
+                  <div className="lg:hidden space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span
@@ -984,7 +1020,9 @@ export function OverviewView({
                               : "text-zinc-500"
                           }`}
                         >
-                          {sortKey === "order" ? `#${displayRank}` : displayRank}
+                          {sortKey === "order"
+                            ? `#${displayRank}`
+                            : displayRank}
                         </span>
                         <span
                           className="h-2.5 w-2.5 rounded-[2px] shrink-0 ring-1 ring-inset ring-white/15"
@@ -1026,7 +1064,9 @@ export function OverviewView({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-zinc-500">Purchased</div>
+                        <div className="text-[10px] text-zinc-500">
+                          Purchased
+                        </div>
                         <div className="text-zinc-200">
                           {at ? at.paidMints.toLocaleString() : "—"}
                         </div>
@@ -1061,7 +1101,7 @@ export function OverviewView({
         </section>
       )}
 
-      {/* Editorial 2-Column Split: Recent Paid Drops + Movers & Notable Shifts */}
+      {/* Editorial 2-Column Split: Recent member-choice releases + Movers & Notable Shifts */}
       <section className="grid gap-6 lg:grid-cols-2 items-start">
         {/* Recent Member-Select Paid Drops */}
         <div className="rounded-lg border border-zinc-800/90 bg-[#121215]">
@@ -1069,7 +1109,7 @@ export function OverviewView({
             <div>
               <div className="flex items-baseline gap-3">
                 <h2 className="text-sm font-semibold text-white">
-                  Recent Paid Drops
+                  Recent member-choice releases
                 </h2>
                 <MathToggle
                   open={showRoundsMath}
@@ -1077,7 +1117,7 @@ export function OverviewView({
                 />
               </div>
               <p className="mt-0.5 text-xs text-zinc-400">
-                Latest member-select &amp; solo COSMO shop releases
+                Member choice and solo shop estimates
               </p>
             </div>
             <Link
@@ -1111,6 +1151,11 @@ export function OverviewView({
           )}
 
           <div className="divide-y divide-zinc-800/60">
+            {!displayRounds.length && (
+              <p className="px-5 py-4 text-sm text-zinc-400">
+                No member-choice releases indexed yet.
+              </p>
+            )}
             {displayRounds.map((g) => {
               const r = g.lead;
               const topBuyerMember = r.topSellerByBuyers
@@ -1128,7 +1173,9 @@ export function OverviewView({
                         (c) =>
                           `${extractColNo(c.title, c.slug) ?? c.slug} (${c.totalMints.toLocaleString()})`,
                       )
-                      .join(" + ")} = ${g.totalMints.toLocaleString()} mints · lead card peak ${g.displayBuyers.toLocaleString()} buyers`
+                      .join(
+                        " + ",
+                      )} = ${g.totalMints.toLocaleString()} mints · lead card peak ${g.displayBuyers.toLocaleString()} buyers`
                   : `${r.slug}: ${r.totalMints.toLocaleString()} mints across ${r.participatingMembers} members · ${g.displayBuyers.toLocaleString()}${g.buyersHasPlus ? "+ (single-member lower bound)" : " distinct"} buyers`;
 
               return (
@@ -1176,7 +1223,8 @@ export function OverviewView({
                         <span>{leader.name}</span>
                         {r.topSellerByBuyers ? (
                           <span className="font-mono tabular-nums text-zinc-500">
-                            ({r.topSellerByBuyers.uniqueBuyers.toLocaleString()})
+                            ({r.topSellerByBuyers.uniqueBuyers.toLocaleString()}
+                            )
                           </span>
                         ) : r.topSeller ? (
                           <span className="font-mono tabular-nums text-zinc-500">
@@ -1194,7 +1242,8 @@ export function OverviewView({
 
         {/* Right Stack: Latest Round Movers + Notable Demand Shifts */}
         <div className="space-y-6">
-          {(data.movers.risers.length > 0 || data.movers.fallers.length > 0) && (
+          {(data.movers.risers.length > 0 ||
+            data.movers.fallers.length > 0) && (
             <div className="rounded-lg border border-zinc-800/90 bg-[#121215]">
               <div className="border-b border-zinc-800/90 px-4 py-3.5 sm:px-5">
                 <div className="flex items-baseline justify-between gap-2">
@@ -1355,8 +1404,8 @@ export function OverviewView({
                     <span className="text-zinc-200">Trigger rule:</span> Flags
                     outliers where buyer-share index shifts ≥
                     {isArtms ? "22%" : "25%"} vs. trailing 5 comparable-roster
-                    member-select drops AND |ΔZ| ≥ {isArtms ? "1.4σ" : "1.5σ"} (or
-                    strong rank-percentile + Z agreement).
+                    member-select drops AND |ΔZ| ≥ {isArtms ? "1.4σ" : "1.5σ"}{" "}
+                    (or strong rank-percentile + Z agreement).
                   </div>
                   <div>
                     <span className="text-zinc-200">Metric:</span> Ranked by

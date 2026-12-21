@@ -248,7 +248,7 @@ async function main() {
             const slug = toApolloSlug(cand.season, member, cand.collectionNo);
             const res = await fetchApolloMetadata(slug);
             chosenSlug = slug;
-            if (res && (res.total > 0 || res.data)) {
+            if (res?.data?.collectionId === slug) {
               payload = res;
               break;
             }
@@ -372,11 +372,11 @@ async function main() {
   console.log(`\nDetected Pass+ drops (${passDrops.length}):`);
   for (const p of passDrops) console.log("  " + p);
 
-  // Apply to snapshot-summary.json rounds and recompute popularity stats cleanly
+  // Keep the prior sample-based scenario as an offline comparison only.
   const snapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as SnapshotSummary;
   const now = new Date().toISOString();
   const sqlLines: string[] = [
-    `-- Apollo (https://apollo.cafe) provenance enrichment & cleaned popularity stats (${now})`,
+    `-- Apollo (https://apollo.cafe) evidence for a disposable 0023 shadow (${now})`,
     "",
   ];
 
@@ -475,10 +475,6 @@ async function main() {
     }
 
     enrichedRounds++;
-    sqlLines.push(
-      `UPDATE sale_rounds SET title = ${sqlStr(newTitle)}, sale_mechanic = ${sqlStr(adjusted.saleMechanic)}, include_in_popularity = ${sqlBool(adjusted.includeInPopularity)}, unit_price_usd = ${sqlNum(adjusted.unitPriceUsd)}, notes = COALESCE(notes, ${sqlStr(prov.description)}), apollo_event_slug = ${sqlStr(prov.eventSlug)}, apollo_event_name = ${sqlStr(prov.eventName)}, apollo_event_type = ${sqlStr(prov.eventType)}, apollo_era_name = ${sqlStr(prov.eraName)}, apollo_twitter_url = ${sqlStr(prov.twitterUrl)}, apollo_description = ${sqlStr(prov.description)} WHERE slug = ${sqlStr(r.slug)};`,
-    );
-
     updatedRounds.push({
       ...r,
       title: newTitle,
@@ -487,17 +483,17 @@ async function main() {
     });
   }
 
-  console.log(`\nEnriched ${enrichedRounds}/${snapshot.rounds.length} sale rounds.`);
-  console.log(`Reclassified ${reclassified.length} rounds out of/into popularity trends:`);
+  console.log(`\nSample-only preview for ${enrichedRounds}/${snapshot.rounds.length} sale rounds.`);
+  console.log(`Preview changes for ${reclassified.length} rounds (excluded from SQL):`);
   for (const line of reclassified.slice(0, 60)) console.log(line);
   if (reclassified.length > 60) {
     console.log(`  ... and ${reclassified.length - 60} more`);
   }
 
-  // 3. Recompute sale_round_member_stats rolling ranks/deltas/anomalies cleanly with updated includeInPopularity flags.
-  // Use targeted UPDATE statements so we never violate FKs or overwrite newer live-cron mint_count / unique_buyers!
-  let statUpdateCount = 0;
-  sqlLines.push("");
+  // A sample cannot authorize a sibling or change a ranking directly.
+  // Enqueue the complete imported catalog for the Worker resolver.
+  sqlLines.push("UPDATE release_reviews SET dirty=1;");
+  let previewAnomalies = 0;
   for (const artistId of ["triples", "artms"] as const) {
     const seriesInput: SaleRoundInput[] = updatedRounds
       .filter((r) => r.artistId === artistId)
@@ -506,6 +502,7 @@ async function main() {
         artistId: r.artistId,
         startAt: r.startAt,
         includeInPopularity: r.includeInPopularity,
+        uniqueBuyers: r.uniqueBuyers,
         memberMints: r.stats.map((s) => ({
           memberId: s.memberId,
           mintCount: s.mintCount,
@@ -519,18 +516,14 @@ async function main() {
 
     const computed = computeArtistSeriesStats(seriesInput);
     for (const rows of computed.values()) {
-      for (const s of rows) {
-        statUpdateCount++;
-        sqlLines.push(
-          `UPDATE sale_round_member_stats SET rank_delta_prev = ${sqlNum(s.rankDeltaPrev)}, rolling5_rank = ${sqlNum(s.rolling5Rank)}, rolling10_rank = ${sqlNum(s.rolling10Rank)}, rolling5_relative_index = ${sqlNum(s.rolling5RelativeIndex)}, rolling10_relative_index = ${sqlNum(s.rolling10RelativeIndex)}, is_anomaly = ${sqlBool(s.isAnomaly)}, anomaly_direction = ${sqlStr(s.anomalyDirection)}, anomaly_reason = ${sqlStr(s.anomalyReason)} WHERE round_slug = ${sqlStr(s.roundSlug)} AND member_id = ${sqlStr(s.memberId)};`,
-        );
-      }
+      previewAnomalies += rows.filter(s => s.isAnomaly).length;
     }
   }
+  console.log(`Sample-only preview flagged ${previewAnomalies} member anomalies.`);
 
   mkdirSync(resolve(rootDir, "packages/db/generated"), { recursive: true });
   writeFileSync(outSqlPath, sqlLines.join("\n") + "\n", "utf8");
-  console.log(`\nWrote ${outSqlPath} (${statUpdateCount} safe round-member stat UPDATE statements)`);
+  console.log(`\nWrote ${outSqlPath} (evidence and review queue only)`);
 }
 
 main().catch((err) => {

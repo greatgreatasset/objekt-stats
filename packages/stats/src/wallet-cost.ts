@@ -4,6 +4,7 @@ import {
   type ApolloCollectionStats,
   type ApolloDropProvenance,
 } from "./apollo.js";
+import { BASE_SPIN_WINDOW_SECONDS, isSpinOutput, seasonalFcoEdition } from "./fco.js";
 import { classifyGridRewardSco, type GridEditionId } from "./grids.js";
 import {
   COSMO_SPIN_ADDRESS,
@@ -69,6 +70,7 @@ const KNOWN_TALK_PASS_BY_KEY = new Map<string, CuratedTalkPassCollection>(
 export type ChainId = "polygon" | "abstract" | "base";
 
 export interface WalletTransferLog {
+  contract?: string;
   chain: ChainId;
   txHash: string;
   logIndex: number;
@@ -183,6 +185,7 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
 
 export type ActivityCategory =
   | "shop_mint"
+  | "unpriced"
   | "cosmo_talk_pass"
   | "physical_scan"
   | "free_reward"
@@ -411,13 +414,15 @@ export interface WalletCostAnalysis {
 
 export interface AnalyzeWalletCostInput {
   userAddresses: readonly string[];
+  addressByChain?: Partial<Record<ChainId, string | null>>;
   logs: readonly WalletTransferLog[];
   metadataByTokenId: ReadonlyMap<number, WalletTokenMetadata>;
   polygonLoaded: boolean;
   /** When present, the Base migration snapshot supersedes all earlier holdings. */
   baseOpeningTokenIds?: readonly number[];
   config?: Partial<PricingConfig>;
-  curatedPriceBySlug?: ReadonlyMap<string, number>;
+  /** Null marks an explicitly unpriced release. Zero is a known reward. */
+  curatedPriceBySlug?: ReadonlyMap<string, number | null>;
   apolloDropByKey?: ReadonlyMap<string, ApolloDropProvenance>;
   apolloCollectionBySlug?: ReadonlyMap<string, ApolloCollectionStats>;
 }
@@ -476,10 +481,10 @@ export function estimateMintUnitPrice(
   mintedAtIso: string,
   txBatchSize: number,
   config: PricingConfig,
-  curatedPrice?: number,
+  curatedPrice?: number | null,
   apolloDrop?: ApolloDropProvenance | null,
 ): {
-  category: "shop_mint" | "physical_scan" | "free_reward";
+  category: "shop_mint" | "physical_scan" | "free_reward" | "unpriced";
   usd: number;
   lowUsd: number;
   highUsd: number;
@@ -489,23 +494,7 @@ export function estimateMintUnitPrice(
   const { rates, preset } = config;
 
   if (!meta) {
-    // Provisional estimate while metadata is still resolving
-    const isPreWebShop = mintedAtIso < WEB_SHOP_LAUNCH_ISO;
-    const low = isPreWebShop ? rates.appFcoPack8Plus : rates.webFcoSingle;
-    const high = rates.appFcoSingle;
-    const usd =
-      preset === "app_store"
-        ? high
-        : preset === "web_shop" && !isPreWebShop
-          ? low
-          : round2((low + high) / 2);
-    return {
-      category: "shop_mint",
-      usd,
-      lowUsd: low,
-      highUsd: high,
-      basis: "Provisional (resolving metadata)",
-    };
+    return { category: "unpriced", usd: 0, lowUsd: 0, highUsd: 0, basis: "Missing metadata · excluded from spend" };
   }
 
   const freeCheck = isFreeClass(meta);
@@ -543,12 +532,18 @@ export function estimateMintUnitPrice(
     };
   }
 
+  if (curatedPrice === null || (apolloDrop?.provenanceClass === "dual_distribution" &&
+      seasonalFcoEdition(meta) === null && curatedPrice !== 0)) {
+    return { category: "unpriced", usd: 0, lowUsd: 0, highUsd: 0,
+      basis: "Mixed or unverified distribution · excluded from spend" };
+  }
+
   // Online paid digital Objekt
   const cls = meta.objektClass.toLowerCase();
   const isPreWebShop = mintedAtIso < WEB_SHOP_LAUNCH_ISO;
 
   // Apollo-verified free promotional / voting / completion-bonus / tour-perk digital drops
-  if (apolloDrop?.provenanceClass === "free_reward") {
+  if (apolloDrop?.provenanceClass === "free_reward" && seasonalFcoEdition(meta) === null) {
     const eventLabel = apolloDrop.eventName
       ? `Free Event Reward · ${apolloDrop.eventName}`
       : "Free Event Reward (Apollo)";
@@ -870,7 +865,7 @@ function deduceTalkPassTier(
  *
  * Guarantees:
  * - Zero double-counting of Polygon -> Abstract migration re-mints (`tokenId < 9,419,276`)
- * - COSMO Spin results (`to === SPIN` followed within 180s by a single online mint) priced at $0
+ * - Probable Spin outputs are priced at $0. Base uses the live 90-second window.
  * - Welcome (100Z), Grid Special Class (2xxZ), Zero, and Premier rewards priced at $0
  * - Reciprocal user-to-user swaps clustered via `detectTradesFromTransfers()` at $0 cash spend
  * - Date-aware pricing (App Store before Sep 2024 Web Shop launch; batch-size aware bulk tiers after)
@@ -888,6 +883,8 @@ export function analyzeWalletCost(
   };
 
   const userSet = new Set(input.userAddresses.map((a) => a.toLowerCase()));
+  const owns = (chain: ChainId, wallet: string) => input.addressByChain
+    ? input.addressByChain[chain]?.toLowerCase() === wallet : userSet.has(wallet);
   const metaMap = input.metadataByTokenId;
   const curatedPrices = input.curatedPriceBySlug ?? new Map<string, number>();
   const apolloDrops = input.apolloDropByKey ?? new Map<string, ApolloDropProvenance>();
@@ -939,7 +936,7 @@ export function analyzeWalletCost(
   for (const raw of input.logs) {
     const from = raw.from.toLowerCase();
     const to = raw.to.toLowerCase();
-    if (!userSet.has(from) && !userSet.has(to)) continue;
+    if (!owns(raw.chain, from) && !owns(raw.chain, to)) continue;
     // Ignore self-transfers (no net change or cost)
     if (from === to) continue;
 
@@ -989,7 +986,7 @@ export function analyzeWalletCost(
     if (
       l.chain === "abstract" &&
       l.from === ZERO_ADDRESS &&
-      userSet.has(l.to) &&
+      owns(l.chain, l.to) &&
       l.tokenId < ABSTRACT_FIRST_NATIVE_TOKEN_ID
     ) {
       migrationKeys.add(`${l.chain}:${l.txHash}:${l.logIndex}`);
@@ -1001,41 +998,38 @@ export function analyzeWalletCost(
   for (const l of logs) {
     if (input.baseOpeningTokenIds && l.chain !== "base") continue;
     const key = `${l.chain}:${l.txHash}:${l.logIndex}`;
-    if (userSet.has(l.to)) {
+    if (owns(l.chain, l.to)) {
       // Migration bridge confirms ownership on Abstract without creating a duplicate tokenId
       heldTokens.add(l.tokenId);
     }
-    if (userSet.has(l.from) && !migrationKeys.has(key)) {
+    if (owns(l.chain, l.from) && !migrationKeys.has(key)) {
       heldTokens.delete(l.tokenId);
     }
   }
 
-  // 4. Count paid-candidate mint batch size per (chain, txHash)
+  // 4. Count mints per chain, transaction and recipient.
   const mintCountByTx = new Map<string, number>();
   for (const l of logs) {
     const key = `${l.chain}:${l.txHash}:${l.logIndex}`;
-    if (l.from === ZERO_ADDRESS && userSet.has(l.to) && !migrationKeys.has(key)) {
-      const txKey = `${l.chain}:${l.txHash}`;
+    if (l.from === ZERO_ADDRESS && owns(l.chain, l.to) && !migrationKeys.has(key)) {
+      const txKey = `${l.chain}:${l.txHash}:${l.to}`;
       mintCountByTx.set(txKey, (mintCountByTx.get(txKey) ?? 0) + 1);
     }
   }
 
   // 5. Pair COSMO Spin outflows (`to === SPIN`) with subsequent single-token online mints (`from === 0x0`)
   const spinOutLogs = logs.filter(
-    (l) => userSet.has(l.from) && l.to === COSMO_SPIN_ADDRESS,
+    (l) => owns(l.chain, l.from) && l.to === COSMO_SPIN_ADDRESS,
   );
   const spinInCandidateLogs = logs.filter((l) => {
     const key = `${l.chain}:${l.txHash}:${l.logIndex}`;
-    if (l.from !== ZERO_ADDRESS || !userSet.has(l.to) || migrationKeys.has(key)) {
+    if (l.from !== ZERO_ADDRESS || !owns(l.chain, l.to) || migrationKeys.has(key)) {
       return false;
     }
-    const txBatchSize = mintCountByTx.get(`${l.chain}:${l.txHash}`) ?? 1;
+    const txBatchSize = mintCountByTx.get(`${l.chain}:${l.txHash}:${l.to}`) ?? 1;
     if (txBatchSize !== 1) return false;
-    const meta = metaMap.get(l.tokenId) ?? null;
-    if (meta && (meta.onOffline === "offline" || isFreeClass(meta).isFree)) {
-      return false;
-    }
-    return true;
+    const meta = metaMap.get(l.tokenId);
+    return !!meta && isSpinOutput(meta);
   });
 
   const spinMintKeyToOutLog = new Map<string, WalletTransferLog>();
@@ -1043,6 +1037,8 @@ export function analyzeWalletCost(
   const usedSpinMintKeys = new Set<string>();
 
   for (const outLog of spinOutLogs) {
+    const inputMeta = metaMap.get(outLog.tokenId);
+    if (!inputMeta) continue;
     const outMs = Date.parse(outLog.timestamp);
     if (Number.isNaN(outMs)) continue;
 
@@ -1050,19 +1046,22 @@ export function analyzeWalletCost(
     let bestDelta = Infinity;
 
     for (const cand of spinInCandidateLogs) {
-      if (cand.chain !== outLog.chain) continue;
+      if (cand.chain !== outLog.chain || cand.to !== outLog.from) continue;
+      if (metaMap.get(cand.tokenId)?.artistId !== inputMeta.artistId) continue;
       const candKey = `${cand.chain}:${cand.txHash}:${cand.logIndex}`;
       if (usedSpinMintKeys.has(candKey)) continue;
-      if (cand.blockNumber < outLog.blockNumber) continue;
+      if (cand.blockNumber < outLog.blockNumber ||
+          (cand.chain === "base" && cand.blockNumber === outLog.blockNumber && cand.logIndex <= outLog.logIndex)) continue;
 
       const candMs = Date.parse(cand.timestamp);
       const deltaSec = (candMs - outMs) / 1000;
       const blockDelta = cand.blockNumber - outLog.blockNumber;
 
-      // Abstract ~1s/block; Polygon ~2.1s/block (allow blockDelta fallback for interpolated Polygon timestamps)
-      const withinWindow =
-        (deltaSec >= -5 && deltaSec <= DEFAULT_SPIN_PAIR_MAX_SECONDS) ||
-        (cand.chain === "polygon" && blockDelta >= 0 && blockDelta <= 120);
+      // Legacy Polygon activity can have interpolated timestamps.
+      const withinWindow = cand.chain === "base"
+        ? deltaSec >= 0 && deltaSec <= BASE_SPIN_WINDOW_SECONDS
+        : (deltaSec >= -5 && deltaSec <= DEFAULT_SPIN_PAIR_MAX_SECONDS) ||
+          (cand.chain === "polygon" && blockDelta >= 0 && blockDelta <= 120);
 
       if (withinWindow && Math.abs(deltaSec) < bestDelta) {
         bestDelta = Math.abs(deltaSec);
@@ -1388,8 +1387,8 @@ export function analyzeWalletCost(
 
   // 7a. Emit Confirmed Trade Swaps
   for (const tr of tradeResult.trades) {
-    const userIsA = userSet.has(tr.walletA);
-    const userIsB = userSet.has(tr.walletB);
+    const userIsA = owns(tr.chain, tr.walletA);
+    const userIsB = owns(tr.chain, tr.walletB);
     if (!userIsA && !userIsB) continue;
 
     confirmedTradeSwaps++;
@@ -1520,7 +1519,7 @@ export function analyzeWalletCost(
 
   for (const l of logs) {
     const logKey = `${l.chain}:${l.txHash}:${l.logIndex}`;
-    if (l.from !== ZERO_ADDRESS || !userSet.has(l.to)) continue;
+    if (l.from !== ZERO_ADDRESS || !owns(l.chain, l.to)) continue;
     if (migrationKeys.has(logKey) || spinMintKeyToOutLog.has(logKey)) continue;
 
     const meta = metaMap.get(l.tokenId);
@@ -1689,7 +1688,7 @@ export function analyzeWalletCost(
     txHash: string;
     blockNumber: number;
     timestamp: string;
-    category: "shop_mint" | "physical_scan" | "free_reward";
+    category: "shop_mint" | "physical_scan" | "free_reward" | "unpriced";
     items: ActivityTokenItem[];
     totalUsd: number;
     lowUsd: number;
@@ -1712,7 +1711,7 @@ export function analyzeWalletCost(
 
     // Already handled as confirmed trade, spin, or COSMO Talk Pass+ subscription
     if (tradedKeysByChain.has(logKey)) continue;
-    if (l.to === COSMO_SPIN_ADDRESS && userSet.has(l.from)) continue;
+    if (l.to === COSMO_SPIN_ADDRESS && owns(l.chain, l.from)) continue;
     if (spinMintKeyToOutLog.has(logKey)) continue;
     if (talkPassLogKeys.has(logKey)) continue;
 
@@ -1724,9 +1723,9 @@ export function analyzeWalletCost(
     }
 
     // Primary Mint (`from === 0x0`)
-    if (l.from === ZERO_ADDRESS && userSet.has(l.to)) {
+    if (l.from === ZERO_ADDRESS && owns(l.chain, l.to)) {
       const meta = metaMap.get(l.tokenId) ?? null;
-      const txBatchSize = mintCountByTx.get(`${l.chain}:${l.txHash}`) ?? 1;
+      const txBatchSize = mintCountByTx.get(`${l.chain}:${l.txHash}:${l.to}`) ?? 1;
       const curated = meta ? curatedPrices.get(meta.slug) : undefined;
       const { drop: apolloDrop } = lookupApolloForMeta(meta);
       const est = estimateMintUnitPrice(
@@ -1776,7 +1775,7 @@ export function analyzeWalletCost(
         monthPoint.physicalUsd = round2(monthPoint.physicalUsd + est.usd);
         monthPoint.physicalScanCount++;
         recordClassAndArtist(meta, "physical", est.usd, est.lowUsd, est.highUsd);
-      } else {
+      } else if (est.category === "free_reward") {
         freeRewards++;
         if (est.isApolloFree) apolloFreeRewardsCount++;
         recordClassAndArtist(meta, "free_or_spin", 0, 0, 0);
@@ -1870,7 +1869,7 @@ export function analyzeWalletCost(
 
     // Burn (`to === 0x0` or `0xdead`)
     if (
-      userSet.has(l.from) &&
+      owns(l.chain, l.from) &&
       (l.to === ZERO_ADDRESS || l.to === DEAD_ADDRESS)
     ) {
       burnedCount++;
@@ -1896,7 +1895,7 @@ export function analyzeWalletCost(
     }
 
     // Remaining One-Way P2P Received
-    if (userSet.has(l.to)) {
+    if (owns(l.chain, l.to)) {
       p2pReceivedCount++;
       const meta = metaMap.get(l.tokenId) ?? null;
       const otcRate = config.includeOtcP2pReceived ? config.rates.otcP2pReceived : 0;
@@ -1943,7 +1942,7 @@ export function analyzeWalletCost(
     }
 
     // Remaining One-Way P2P Sent
-    if (userSet.has(l.from)) {
+    if (owns(l.chain, l.from)) {
       p2pSentCount++;
       const meta = metaMap.get(l.tokenId) ?? null;
       const item = makeItem(
@@ -2021,6 +2020,10 @@ export function analyzeWalletCost(
         : `${bucket.basis} • $${(bucket.totalUsd / bucket.items.length).toFixed(2)}/ea`;
     }
 
+    if (bucket.category === "unpriced") {
+      title = `Unpriced · ${bucket.items.length} Objekt${bucket.items.length === 1 ? "" : "s"}`;
+      subtitle = bucket.basis;
+    }
     const effectiveCost =
       bucket.category === "physical_scan" && !config.includePhysicalScans
         ? 0

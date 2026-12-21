@@ -39,6 +39,31 @@ function mkMeta(
 }
 
 describe("analyzeWalletCost", () => {
+  it("uses the Base reward window and excludes purchases, other wallets and other artists from Spin matching", () => {
+    const spin: WalletTransferLog = {
+      chain:"base",txHash:"spin",logIndex:0,blockNumber:68000000,
+      timestamp:"2026-12-08T00:00:00Z",from:USER_ABS,to:COSMO_SPIN_ADDRESS,tokenId:1,
+    };
+    const mint = (id:number, seconds:number, to=USER_ABS): WalletTransferLog => ({
+      ...spin,txHash:"mint"+id,blockNumber:spin.blockNumber+id,tokenId:id,
+      timestamp:new Date(Date.parse(spin.timestamp)+seconds*1000).toISOString(),from:ZERO_ADDRESS,to,
+    });
+    const metadataByTokenId = new Map([
+      [1,mkMeta(1)],[2,mkMeta(2,{objektClass:"Double",collectionNo:"301Z"})],
+      [3,mkMeta(3,{artistId:"artms"})],[4,mkMeta(4)],[5,mkMeta(5)],
+    ]);
+    const analyze = (delay:number) => analyzeWalletCost({
+      userAddresses:[USER_ABS,FRIEND],polygonLoaded:true,metadataByTokenId,
+      logs:[spin,mint(2,2),mint(3,4),mint(4,6,FRIEND),mint(5,delay)],
+    });
+    expect(analyze(90).summary.spinsReceived).toBe(1);
+    expect(analyze(90).summary.paidDigitalMints).toBe(3);
+    expect(analyze(91).summary.spinsReceived).toBe(0);
+    expect(analyze(91).summary.paidDigitalMints).toBe(4);
+    metadataByTokenId.set(5,mkMeta(5,{objektClass:"Special",collectionNo:"201Z"}));
+    expect(analyze(10).summary.spinsReceived).toBe(1);
+  });
+
   it("counts only new Base activity and reconstructs holdings from the migration snapshot", () => {
     const base = "0x1111111111111111111111111111111111111111";
     const old: WalletTransferLog = {

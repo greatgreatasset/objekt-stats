@@ -27,6 +27,7 @@ export default {
               error: err instanceof Error ? err.message : String(err),
             }),
           );
+          throw err;
         }),
     );
   },

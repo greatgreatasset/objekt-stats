@@ -188,6 +188,7 @@ export interface PairedSpinOutcomeSummary {
   premierCount: number;
   otherCount: number;
   uniqueSpinners: number;
+  walletCountIsLowerBound?: boolean;
   sampleStartAt: string | null;
   sampleEndAt: string | null;
 }

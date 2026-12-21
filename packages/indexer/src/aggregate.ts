@@ -1,3 +1,4 @@
+import { shadowPart } from "./shadow-import.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -12,6 +13,8 @@ import {
   isSameClassSwap,
   isSameEditionSoloSwap,
   makeTransferKey,
+  resolveReleases,
+  type ApolloDropProvenance,
   shortenAddress,
   type P2PTransferEvent,
   type SaleRoundInput,
@@ -47,136 +50,7 @@ export function normalizeMemberLookupKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-/**
- * Shared deterministic auto-grouping rule used by both the local indexer aggregator
- * and the Cloudflare Worker edge live-sync engine.
- */
-export function inferAutoRoundGroup(
-  artistId: string,
-  season: string,
-  objektClass: string,
-  collectionNo: string,
-  onOffline: "online" | "offline",
-): {
-  slug: string;
-  title: string;
-  saleMechanic: string;
-  includeInPopularity: boolean;
-  unitPriceUsd: number | null;
-} {
-  const numMatch = /^(\d+)/.exec(collectionNo);
-  const num = numMatch ? Number(numMatch[1]) : 0;
-  const suffix = onOffline === "offline" ? "physical" : "digital";
-  const seasonLower = season.toLowerCase();
-
-  if (objektClass === "Welcome" || collectionNo.toUpperCase() === "100Z") {
-    return {
-      slug: `${artistId}-${seasonLower}-welcome-100z`,
-      title: `${season} Welcome Objekt (100Z)`,
-      saleMechanic: "reward",
-      includeInPopularity: false,
-      unitPriceUsd: 0,
-    };
-  }
-
-  if (objektClass === "Zero") {
-    return {
-      slug: `${artistId}-${seasonLower}-zero-${collectionNo.toLowerCase()}`,
-      title: `${season} Zero Class (${collectionNo})`,
-      saleMechanic: "reward",
-      includeInPopularity: false,
-      unitPriceUsd: null,
-    };
-  }
-
-  if (objektClass === "Special" || (num >= 200 && num < 300)) {
-    return {
-      slug: `${artistId}-${seasonLower}-sco-${collectionNo.toLowerCase()}`,
-      title: `${season} Special Class (${collectionNo})`,
-      saleMechanic: "reward",
-      includeInPopularity: false,
-      unitPriceUsd: null,
-    };
-  }
-
-  if (objektClass === "First" || (num >= 101 && num < 200)) {
-    let editionLabel = `${collectionNo}`;
-    let editionKey = collectionNo.toLowerCase();
-    if (num >= 101 && num <= 108) {
-      editionLabel = `1st Edition FCO (101–108${onOffline === "online" ? "Z" : "A"})`;
-      editionKey = `fco-ed1-${suffix}`;
-    } else if (num >= 109 && num <= 116) {
-      editionLabel = `2nd Edition FCO (109–116${onOffline === "online" ? "Z" : "A"})`;
-      editionKey = `fco-ed2-${suffix}`;
-    } else if (num >= 117 && num <= 120) {
-      editionLabel = `3rd Edition FCO (117–120${onOffline === "online" ? "Z" : "A"})`;
-      editionKey = `fco-ed3-${suffix}`;
-    }
-    return {
-      slug: `${artistId}-${seasonLower}-${editionKey}`,
-      title: `${season} ${editionLabel}`,
-      saleMechanic: onOffline === "offline" ? "physical_scan" : "member_select",
-      includeInPopularity: onOffline === "online",
-      unitPriceUsd: onOffline === "online" ? 3.29 : null,
-    };
-  }
-
-  if (objektClass === "Double" || (num >= 300 && num < 400)) {
-    return {
-      slug: `${artistId}-${seasonLower}-dco-${collectionNo.toLowerCase()}`,
-      title: `${season} DCO ${collectionNo}`,
-      saleMechanic: onOffline === "offline" ? "physical_scan" : "member_select",
-      includeInPopularity: onOffline === "online",
-      unitPriceUsd: onOffline === "online" ? 3.29 : null,
-    };
-  }
-
-  if (objektClass === "Premier" || (num >= 400 && num < 500)) {
-    const colUpper = collectionNo.toUpperCase();
-    const isSeasonalPremierReward = colUpper === "401Z" || colUpper === "402Z";
-    return {
-      slug: `${artistId}-${seasonLower}-pco-${collectionNo.toLowerCase()}`,
-      title: `${season} PCO ${collectionNo}`,
-      saleMechanic:
-        onOffline === "offline"
-          ? "physical_scan"
-          : isSeasonalPremierReward
-            ? "reward"
-            : "member_select",
-      includeInPopularity: onOffline === "online" && !isSeasonalPremierReward,
-      unitPriceUsd:
-        onOffline === "online" ? (isSeasonalPremierReward ? 0 : 3.29) : null,
-    };
-  }
-
-  if (objektClass === "Motion" || (num >= 500 && num < 600)) {
-    return {
-      slug: `${artistId}-${seasonLower}-mco-${collectionNo.toLowerCase()}`,
-      title: `${season} MCO ${collectionNo}`,
-      saleMechanic: onOffline === "offline" ? "physical_scan" : "member_select",
-      includeInPopularity: onOffline === "online",
-      unitPriceUsd: onOffline === "online" ? 3.29 : null,
-    };
-  }
-
-  if (objektClass === "Unit" || num >= 600) {
-    return {
-      slug: `${artistId}-${seasonLower}-unit-${collectionNo.toLowerCase()}`,
-      title: `${season} Unit Objekt ${collectionNo}`,
-      saleMechanic: onOffline === "offline" ? "physical_scan" : "unit_select",
-      includeInPopularity: false,
-      unitPriceUsd: onOffline === "online" ? 3.29 : null,
-    };
-  }
-
-  return {
-    slug: `${artistId}-${seasonLower}-${objektClass.toLowerCase()}-${collectionNo.toLowerCase()}`,
-    title: `${season} ${objektClass} ${collectionNo}`,
-    saleMechanic: onOffline === "offline" ? "physical_scan" : "member_select",
-    includeInPopularity: onOffline === "online",
-    unitPriceUsd: onOffline === "online" ? 3.29 : null,
-  };
-}
+export { inferAutoRoundGroup } from "@objekt-stats/stats";
 
 export interface AggregateOutputSummary {
   collectionsCount: number;
@@ -199,6 +73,7 @@ export function aggregateAndEmitSql(
     outFile?: string;
     tradesOutFile?: string;
     snapshotFile?: string;
+    evidenceByCard?: ReadonlyMap<string, ApolloDropProvenance>;
   } = {},
 ): AggregateOutputSummary {
   const dataRoot = options.dataRoot ?? resolve(process.cwd(), "data");
@@ -217,9 +92,7 @@ export function aggregateAndEmitSql(
 
   const memberLookup = new Map<string, string>();
   const memberInfoById = new Map<string, { name: string; hexColor: string; artistId: string }>();
-  const artistMemberTotals = new Map<string, number>();
   for (const artist of curation.artists) {
-    artistMemberTotals.set(artist.id, artist.members.length);
     for (const m of artist.members) {
       memberLookup.set(`${artist.id}:${normalizeMemberLookupKey(m.name)}`, m.id);
       memberLookup.set(`${artist.id}:${normalizeMemberLookupKey(m.cosmoName)}`, m.id);
@@ -297,104 +170,26 @@ export function aggregateAndEmitSql(
     }));
 
   // 2. Group collections into Sale Rounds + compute TRUE deduplicated unique buyers, top-wallet share, and round daily curves IN SQLITE
-  interface RoundAccumulator {
-    slug: string;
-    artistId: string;
-    title: string;
-    season: string;
-    objektClass: string;
-    onOffline: "online" | "offline";
-    saleMechanic: string;
-    startAt: string;
-    endAt: string;
-    unitPriceUsd: number | null;
-    includeInPopularity: boolean;
-    isAutoDetected: boolean;
-    notes: string | null;
-    collectionSlugs: string[];
-    memberMints: Map<string, number>;
-    roundUniqueBuyers: number;
-    memberUniqueBuyers: Map<string, number>;
-    memberTopBuyerMints: Map<string, number>;
-  }
-
-  const rounds = new Map<string, RoundAccumulator>();
-  const colMappings: Array<{ colId: number; roundSlug: string; memberId: string }> = [];
-
-  for (const col of filteredCollections) {
-    const memberId =
-      memberLookup.get(`${col.artist_id}:${normalizeMemberLookupKey(col.raw_member)}`) ??
-      null;
-    if (!memberId) continue;
-
-    const curatedRounds = curation.roundsByArtist[col.artist_id] ?? [];
-    const matchedCurated = curatedRounds.find(
-      (r) =>
-        r.collectionMatchers.seasons.includes(col.season) &&
-        r.collectionMatchers.collectionNos.includes(col.collection_no) &&
-        (!r.collectionMatchers.memberIds ||
-          r.collectionMatchers.memberIds.includes(memberId)),
-    );
-
-    const meta = matchedCurated
-      ? {
-          slug: matchedCurated.slug,
-          title: matchedCurated.title,
-          saleMechanic: matchedCurated.saleMechanic,
-          includeInPopularity:
-            matchedCurated.includeInPopularity ??
-            (matchedCurated.saleMechanic === "member_select" ||
-              matchedCurated.saleMechanic === "unit_select"),
-          unitPriceUsd: matchedCurated.unitPriceUsd ?? null,
-          isAutoDetected: false,
-          notes: matchedCurated.notes ?? null,
-        }
-      : {
-          ...inferAutoRoundGroup(
-            col.artist_id,
-            col.season,
-            col.objekt_class,
-            col.collection_no,
-            col.on_offline,
-          ),
-          isAutoDetected: true,
-          notes: null,
-        };
-
-    let acc = rounds.get(meta.slug);
-    if (!acc) {
-      acc = {
-        slug: meta.slug,
-        artistId: col.artist_id,
-        title: meta.title,
-        season: col.season,
-        objektClass: col.objekt_class,
-        onOffline: col.on_offline,
-        saleMechanic: meta.saleMechanic,
-        startAt: col.first_mint_at,
-        endAt: col.last_mint_at,
-        unitPriceUsd: meta.unitPriceUsd,
-        includeInPopularity: meta.includeInPopularity,
-        isAutoDetected: meta.isAutoDetected,
-        notes: meta.notes,
-        collectionSlugs: [],
-        memberMints: new Map(),
-        roundUniqueBuyers: 0,
-        memberUniqueBuyers: new Map(),
-        memberTopBuyerMints: new Map(),
-      };
-      rounds.set(meta.slug, acc);
-    }
-
-    acc.collectionSlugs.push(col.slug);
-    acc.memberMints.set(
-      memberId,
-      (acc.memberMints.get(memberId) ?? 0) + col.total_mints,
-    );
-    colMappings.push({ colId: col.col_id, roundSlug: acc.slug, memberId });
-    if (col.first_mint_at < acc.startAt) acc.startAt = col.first_mint_at;
-    if (col.last_mint_at > acc.endAt) acc.endAt = col.last_mint_at;
-  }
+  const cards = filteredCollections.map(col => ({
+    slug: col.slug, artistId: col.artist_id, season: col.season, collectionNo: col.collection_no,
+    objektClass: col.objekt_class, onOffline: col.on_offline, rawMemberName: col.raw_member,
+    memberId: memberLookup.get(`${col.artist_id}:${normalizeMemberLookupKey(col.raw_member)}`) ?? null,
+    firstMintAt: col.first_mint_at, lastMintAt: col.last_mint_at, updatedAt: col.last_mint_at,
+    totalMints: col.total_mints, uniqueMinters: col.unique_minters, colId: col.col_id,
+  }));
+  const plan = resolveReleases(cards, {
+    memberNames: new Map([...memberInfoById].map(([id,m]) => [id,m.name])),
+    rules: new Map(Object.entries(curation.roundsByArtist)),
+    evidence: options.evidenceByCard,
+  });
+  const rounds = new Map([...plan.rounds].map(([slug,r]) => [slug, {
+    ...r, roundUniqueBuyers: 0, memberTopBuyerMints: new Map<string, number>(),
+  }]));
+  const byCard = new Map(cards.map(c => [c.slug,c]));
+  const colMappings = [...rounds.values()].flatMap(r => r.collectionSlugs.map(slug => {
+    const card = byCard.get(slug)!;
+    return {colId: card.colId, roundSlug:r.slug, memberId:card.memberId};
+  }));
 
   // Compute exact deduplicated unique buyers & top-wallet concentration INSIDE SQLite (O(N), constant RAM!)
   store.db.exec(`
@@ -402,7 +197,7 @@ export function aggregateAndEmitSql(
     CREATE TEMP TABLE _round_cols (
       col_id INTEGER PRIMARY KEY,
       round_slug TEXT NOT NULL,
-      member_id TEXT NOT NULL
+      member_id TEXT
     );
   `);
   const insertMappingStmt = store.db.prepare(
@@ -446,6 +241,7 @@ export function aggregateAndEmitSql(
          FROM temp._round_cols rc
          JOIN token_collections tc ON tc.col_id = rc.col_id
          JOIN raw_mints rm ON rm.token_id = tc.token_id
+         WHERE rc.member_id IS NOT NULL
          GROUP BY rc.round_slug, rc.member_id, rm.minter
        )
        GROUP BY round_slug, member_id`,
@@ -486,27 +282,8 @@ export function aggregateAndEmitSql(
 
   store.db.exec("DROP TABLE IF EXISTS temp._round_cols;");
 
-  const validRounds = Array.from(rounds.values()).filter(
-    (r) => r.memberMints.size >= 2,
-  );
-  const validRoundSlugSet = new Set(validRounds.map((r) => r.slug));
-  const filteredDaily = roundDailyRows.filter((d) =>
-    validRoundSlugSet.has(d.round_slug),
-  );
-
-  for (const r of validRounds) {
-    const fullCount = artistMemberTotals.get(r.artistId) ?? 24;
-    if (
-      r.isAutoDetected &&
-      r.saleMechanic === "member_select" &&
-      r.memberMints.size < fullCount &&
-      r.memberMints.size >= 2 &&
-      fullCount >= 5 &&
-      r.memberMints.size <= Math.floor(fullCount * 0.6)
-    ) {
-      r.saleMechanic = "unit_select";
-    }
-  }
+  const validRounds = [...rounds.values()];
+  const filteredDaily = roundDailyRows;
 
   // 4. Compute statistical metrics per artist via @objekt-stats/stats
   const statsByRoundSlug = new Map<
@@ -522,6 +299,7 @@ export function aggregateAndEmitSql(
         artistId: r.artistId,
         startAt: r.startAt,
         includeInPopularity: r.includeInPopularity,
+        uniqueBuyers: r.roundUniqueBuyers,
         memberMints: Array.from(r.memberMints.entries()).map(
           ([memberId, mintCount]) => ({
             memberId,
@@ -532,7 +310,7 @@ export function aggregateAndEmitSql(
         ),
       }));
 
-    const computed = computeArtistSeriesStats(artistRounds);
+    const computed = computeArtistSeriesStats(artistRounds.sort((a,b) => a.slug.localeCompare(b.slug)));
     for (const [slug, stats] of computed.entries()) {
       statsByRoundSlug.set(slug, stats);
     }
@@ -577,10 +355,7 @@ export function aggregateAndEmitSql(
   const statTuples: string[] = [];
 
   for (const r of validRounds) {
-    const totalMints = Array.from(r.memberMints.values()).reduce(
-      (a, b) => a + b,
-      0,
-    );
+    const totalMints = r.totalMints;
     roundTuples.push(
       `(${sqlStr(r.slug)}, ${sqlStr(r.artistId)}, ${sqlStr(r.title)}, ${sqlStr(r.season)}, ${sqlStr(r.objektClass)}, ${sqlStr(r.onOffline)}, ${sqlStr(r.saleMechanic)}, ${sqlStr(r.startAt)}, ${sqlStr(r.endAt)}, ${sqlNum(r.unitPriceUsd)}, ${totalMints}, ${r.roundUniqueBuyers}, ${r.memberMints.size}, ${sqlBool(r.includeInPopularity)}, ${sqlBool(r.isAutoDetected)}, ${sqlStr(r.notes)})`,
     );
@@ -657,7 +432,7 @@ export function aggregateAndEmitSql(
   }
 
   mkdirSync(resolve(outFile, ".."), { recursive: true });
-  writeFileSync(outFile, lines.join("\n") + "\n", "utf8");
+  writeFileSync(outFile, shadowPart("legacy", now, 1, lines).join("\n") + "\n", "utf8");
 
   // 6. Secondary User-to-User Trade Aggregation (STRICTLY isolated from raw_mints!)
   const tradeSummary = aggregateTradesAndEmitSql(store.db, {
@@ -691,7 +466,7 @@ export function aggregateAndEmitSql(
         saleMechanic: r.saleMechanic,
         startAt: r.startAt,
         endAt: r.endAt,
-        totalMints: Array.from(r.memberMints.values()).reduce((a, b) => a + b, 0),
+        totalMints: r.totalMints,
         uniqueBuyers: r.roundUniqueBuyers,
         participatingMembers: r.memberMints.size,
         includeInPopularity: r.includeInPopularity,

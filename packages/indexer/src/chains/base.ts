@@ -14,14 +14,17 @@ interface RpcLog {
   logIndex: string;
   topics: string[];
   blockTimestamp?: string;
+  removed?: boolean;
 }
 
 function getRpcPool(customRpc?: string): string[] {
   return Array.from(
     new Set(
-      [customRpc, DEFAULT_ENDPOINTS.baseRpc, ...DEFAULT_ENDPOINTS.baseFallbackRpcs].filter(
-        (u): u is string => Boolean(u),
-      ),
+      [
+        customRpc,
+        DEFAULT_ENDPOINTS.baseRpc,
+        ...DEFAULT_ENDPOINTS.baseFallbackRpcs,
+      ].filter((u): u is string => Boolean(u)),
     ),
   );
 }
@@ -105,8 +108,18 @@ async function fetchBaseRangeLogsRecursive(
     const span = toBlock - fromBlock + 1;
     if (span <= 1) throw err;
     const mid = Math.floor((fromBlock + toBlock) / 2);
-    const left = await fetchBaseRangeLogsRecursive(rpcPool, fromBlock, mid, topics);
-    const right = await fetchBaseRangeLogsRecursive(rpcPool, mid + 1, toBlock, topics);
+    const left = await fetchBaseRangeLogsRecursive(
+      rpcPool,
+      fromBlock,
+      mid,
+      topics,
+    );
+    const right = await fetchBaseRangeLogsRecursive(
+      rpcPool,
+      mid + 1,
+      toBlock,
+      topics,
+    );
     for (const item of right) left.push(item);
     return left;
   }
@@ -127,9 +140,12 @@ async function fetchMissingTimestamps(
           "eth_getBlockByNumber",
           ["0x" + bn.toString(16), false],
         );
-        if (blk?.timestamp) {
-          cache.set(bn, new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString());
-        }
+        if (!blk?.timestamp || !Number(blk.timestamp))
+          throw new Error(`Missing Base timestamp at ${bn}`);
+        cache.set(
+          bn,
+          new Date(Number(BigInt(blk.timestamp)) * 1000).toISOString(),
+        );
       }),
     );
   }
@@ -169,12 +185,38 @@ export async function turboSyncBaseLogs(
   const direction = options.direction ?? "oldest-first";
   const spinTopic = addressToTopic(BASE_ADDRESSES.SPIN);
 
-  const missingRanges = store.getMissingRanges(
+  if (
+    !Number.isSafeInteger(chunkSize) ||
+    chunkSize < 1 ||
+    !Number.isSafeInteger(parallelism) ||
+    parallelism < 1
+  ) {
+    throw new Error("Invalid Base chunk size or parallelism");
+  }
+  // A mint-only run must not certify spin coverage. Repairing an old spin
+  // hole rereads its mints, which are deduplicated by token ID in raw_mints.
+  const gaps = store.getMissingRanges(
     "base",
     "mints",
     options.fromBlock,
     options.toBlock,
   );
+  if (includeSpins)
+    gaps.push(
+      ...store.getMissingRanges(
+        "base",
+        "spins",
+        options.fromBlock,
+        options.toBlock,
+      ),
+    );
+  const missingRanges: typeof gaps = [];
+  for (const range of gaps.sort((a, b) => a.fromBlock - b.fromBlock)) {
+    const last = missingRanges.at(-1);
+    if (last && range.fromBlock <= last.toBlock + 1)
+      last.toBlock = Math.max(last.toBlock, range.toBlock);
+    else missingRanges.push(range);
+  }
   const jobs: Array<{ fromBlock: number; toBlock: number }> = [];
   for (const r of missingRanges) {
     for (let b = r.fromBlock; b <= r.toBlock; b += chunkSize) {
@@ -186,7 +228,10 @@ export async function turboSyncBaseLogs(
   }
   if (direction === "newest-first") jobs.reverse();
 
-  const totalBlocks = jobs.reduce((s, j) => s + (j.toBlock - j.fromBlock + 1), 0);
+  const totalBlocks = jobs.reduce(
+    (s, j) => s + (j.toBlock - j.fromBlock + 1),
+    0,
+  );
   if (jobs.length === 0) {
     return { totalMints: 0, totalSpins: 0, blocksSynced: 0 };
   }
@@ -219,6 +264,35 @@ export async function turboSyncBaseLogs(
           : [];
 
         const missingTsBlocks = new Set<number>();
+        if (!Array.isArray(mintLogs) || !Array.isArray(spinLogs))
+          throw new Error("Missing Base logs");
+        for (const [logs, isMint] of [
+          [mintLogs, true],
+          [spinLogs, false],
+        ] as const) {
+          for (const log of logs) {
+            const block = Number(log.blockNumber);
+            if (
+              log.removed ||
+              !Number.isSafeInteger(block) ||
+              block < job.fromBlock ||
+              block > job.toBlock ||
+              !Array.isArray(log.topics) ||
+              log.topics.length !== 4 ||
+              ![...log.topics, log.transactionHash].every((x) =>
+                /^0x[0-9a-f]{64}$/i.test(x),
+              ) ||
+              log.topics[0]!.toLowerCase() !== ERC721_TRANSFER_TOPIC ||
+              !Number.isSafeInteger(Number(log.topics[3])) ||
+              !Number.isSafeInteger(Number(log.logIndex)) ||
+              (isMint
+                ? log.topics[1]!.toLowerCase() !== ZERO_TOPIC
+                : log.topics[2]!.toLowerCase() !== spinTopic)
+            ) {
+              throw new Error("Malformed Base transfer");
+            }
+          }
+        }
         for (const log of [...mintLogs, ...spinLogs]) {
           const bn = Number(BigInt(log.blockNumber));
           if (log.blockTimestamp) {
@@ -238,15 +312,19 @@ export async function turboSyncBaseLogs(
           );
         }
 
+        function timestamp(block: number) {
+          const iso = blockTsCache.get(block);
+          if (!iso) throw new Error(`Missing Base timestamp at ${block}`);
+          return iso;
+        }
         const mintRows: RawMintRow[] = [];
         for (const log of mintLogs) {
-          if (log.topics.length < 4) continue;
           const bn = Number(BigInt(log.blockNumber));
           mintRows.push({
             tokenId: Number(BigInt(log.topics[3]!)),
             chain: "base",
             blockNumber: bn,
-            mintedAt: blockTsCache.get(bn) ?? new Date().toISOString(),
+            mintedAt: timestamp(bn),
             minter: topicToAddress(log.topics[2]!),
             txHash: log.transactionHash.toLowerCase(),
           });
@@ -254,7 +332,6 @@ export async function turboSyncBaseLogs(
 
         const spinRows: RawSpinRow[] = [];
         for (const log of spinLogs) {
-          if (log.topics.length < 4) continue;
           const bn = Number(BigInt(log.blockNumber));
           spinRows.push({
             txHash: log.transactionHash.toLowerCase(),
@@ -262,7 +339,8 @@ export async function turboSyncBaseLogs(
             tokenId: Number(BigInt(log.topics[3]!)),
             chain: "base",
             blockNumber: bn,
-            spunAt: blockTsCache.get(bn) ?? new Date().toISOString(),
+            spunAt: timestamp(bn),
+            wallet: topicToAddress(log.topics[1]!),
           });
         }
 
@@ -272,6 +350,7 @@ export async function turboSyncBaseLogs(
           job.toBlock,
           mintRows,
           spinRows,
+          includeSpins,
         );
 
         doneChunks++;
@@ -298,8 +377,11 @@ export async function turboSyncBaseLogs(
   );
 
   store.compactSyncedRanges("base", "mints");
+  if (includeSpins) store.compactSyncedRanges("base", "spins");
   const maxRow = store.db
-    .prepare("SELECT MAX(block_number) AS max_b FROM raw_mints WHERE chain = 'base'")
+    .prepare(
+      "SELECT MAX(block_number) AS max_b FROM raw_mints WHERE chain = 'base'",
+    )
     .get() as { max_b: number | null };
   if (maxRow.max_b) {
     store.setCursor("base:last_block", String(maxRow.max_b));

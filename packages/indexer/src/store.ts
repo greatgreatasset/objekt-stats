@@ -19,6 +19,7 @@ export interface RawSpinRow {
   chain: "polygon" | "abstract" | "base";
   blockNumber: number;
   spunAt: string;
+  wallet?: string;
 }
 
 export interface RawTransferRow {
@@ -92,6 +93,13 @@ export class IndexerStore {
 
       CREATE INDEX IF NOT EXISTS idx_raw_spins_token
         ON raw_spins (token_id);
+
+      CREATE TABLE IF NOT EXISTS base_spin_senders (
+        tx_hash TEXT NOT NULL,
+        log_index INTEGER NOT NULL,
+        wallet TEXT NOT NULL,
+        PRIMARY KEY (tx_hash, log_index)
+      );
 
       CREATE TABLE IF NOT EXISTS raw_transfers (
         tx_hash TEXT NOT NULL,
@@ -271,7 +279,7 @@ export class IndexerStore {
 
   recordSyncedRange(
     chain: "polygon" | "abstract" | "base",
-    kind: "mints" | "transfers",
+    kind: "mints" | "transfers" | "spins",
     fromBlock: number,
     toBlock: number,
   ): void {
@@ -286,7 +294,7 @@ export class IndexerStore {
 
   getMergedSyncedRanges(
     chain: "polygon" | "abstract" | "base",
-    kind: "mints" | "transfers",
+    kind: "mints" | "transfers" | "spins",
   ): BlockRange[] {
     const rows = this.db
       .prepare(
@@ -311,7 +319,7 @@ export class IndexerStore {
 
   getMissingRanges(
     chain: "polygon" | "abstract" | "base",
-    kind: "mints" | "transfers",
+    kind: "mints" | "transfers" | "spins",
     targetFrom: number,
     targetTo: number,
   ): BlockRange[] {
@@ -341,7 +349,7 @@ export class IndexerStore {
 
   compactSyncedRanges(
     chain: "polygon" | "abstract" | "base",
-    kind: "mints" | "transfers",
+    kind: "mints" | "transfers" | "spins",
   ): BlockRange[] {
     const merged = this.getMergedSyncedRanges(chain, kind);
     const now = new Date().toISOString();
@@ -409,6 +417,7 @@ export class IndexerStore {
     toBlock: number,
     mints: RawMintRow[],
     spins: RawSpinRow[],
+    scannedBaseSpins = false,
   ): void {
     const mintStmt = this.db.prepare(`
       INSERT INTO raw_mints (token_id, chain, block_number, minted_at, minter, tx_hash)
@@ -442,10 +451,18 @@ export class IndexerStore {
           m.txHash.toLowerCase(),
         );
       }
+      const sender = this.db.prepare(
+        "INSERT OR REPLACE INTO base_spin_senders (tx_hash, log_index, wallet) VALUES (?, ?, ?)",
+      );
       for (const s of spins) {
         spinStmt.run(s.txHash, s.logIndex, s.tokenId, s.chain, s.blockNumber, s.spunAt);
+        if (scannedBaseSpins) {
+          if (!s.wallet) throw new Error("Missing Base spin sender");
+          sender.run(s.txHash, s.logIndex, s.wallet.toLowerCase());
+        }
       }
       rangeStmt.run(chain, fromBlock, toBlock, now);
+      if (scannedBaseSpins) this.recordSyncedRange("base", "spins", fromBlock, toBlock);
       this.db.exec("COMMIT");
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -587,7 +604,7 @@ export class IndexerStore {
       for (const r of metaRows) resolvedSet.add(r.token_id);
 
       const missRows = this.db
-        .prepare(`SELECT token_id FROM missing_metadata WHERE token_id IN (${placeholders})`)
+        .prepare(`SELECT token_id FROM missing_metadata WHERE unixepoch(checked_at) > unixepoch() - 3600 AND token_id IN (${placeholders})`)
         .all(...slice) as Array<{ token_id: number }>;
       for (const r of missRows) resolvedSet.add(r.token_id);
     }
@@ -613,7 +630,7 @@ export class IndexerStore {
          FROM raw_transfers rt
          LEFT JOIN token_collections tc ON tc.token_id = rt.token_id
          LEFT JOIN missing_metadata mm ON mm.token_id = rt.token_id
-         WHERE tc.token_id IS NULL AND mm.token_id IS NULL
+         WHERE tc.token_id IS NULL AND COALESCE(unixepoch(mm.checked_at), 0) <= unixepoch() - 3600
          ORDER BY rt.transferred_at ${dir}, rt.token_id ${dir}
          LIMIT ?`,
       )
@@ -638,6 +655,7 @@ export class IndexerStore {
     const selectColIdStmt = this.db.prepare(
       "SELECT col_id FROM collection_catalog WHERE slug = ?",
     );
+    const clearMissing = this.db.prepare("DELETE FROM missing_metadata WHERE token_id = ?");
     const upsertTokenStmt = this.db.prepare(
       "INSERT OR REPLACE INTO token_collections (token_id, col_id) VALUES (?, ?)",
     );
@@ -666,6 +684,7 @@ export class IndexerStore {
           this.slugToColId.set(item.slug, colId);
         }
         upsertTokenStmt.run(item.tokenId, colId);
+        clearMissing.run(item.tokenId);
       }
       this.db.exec("COMMIT");
     } catch (err) {
@@ -699,7 +718,8 @@ export class IndexerStore {
     const dir = order === "newest" ? "DESC" : "ASC";
     const conditions: string[] = [
       "tc.token_id IS NULL",
-      "mm.token_id IS NULL",
+      // Throttle missing metadata for an hour. It still counts as unresolved.
+      "COALESCE(unixepoch(mm.checked_at), 0) <= unixepoch() - 3600",
     ];
     const params: Array<string | number> = [];
     if (chainFilter) {
@@ -731,8 +751,7 @@ export class IndexerStore {
       SELECT COUNT(*) AS c
       FROM raw_mints rm
       LEFT JOIN token_collections tc ON tc.token_id = rm.token_id
-      LEFT JOIN missing_metadata mm ON mm.token_id = rm.token_id
-      WHERE tc.token_id IS NULL AND mm.token_id IS NULL ${chainClause}`;
+      WHERE tc.token_id IS NULL ${chainClause}`;
     const row = (
       chainFilter ? this.db.prepare(sql).get(chainFilter) : this.db.prepare(sql).get()
     ) as { c: number };

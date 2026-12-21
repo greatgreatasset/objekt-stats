@@ -29,12 +29,10 @@ export function WalletGravityPanel({
   baseAddress,
   abstractAddress,
   polygonAddress,
-  nickname,
 }: {
   baseAddress: string | null;
   abstractAddress: string | null;
   polygonAddress: string | null;
-  nickname: string | null;
 }) {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<WalletGravityApiResponse | null>(null);
@@ -59,7 +57,6 @@ export function WalletGravityPanel({
     if (baseAddress) params.set("base", baseAddress);
     if (abstractAddress) params.set("abstract", abstractAddress);
     if (polygonAddress) params.set("polygon", polygonAddress);
-    if (nickname) params.set("nickname", nickname);
 
     fetch(`/api/wallet/gravity?${params.toString()}`, {
       signal: controller.signal,
@@ -87,7 +84,7 @@ export function WalletGravityPanel({
       });
 
     return () => controller.abort();
-  }, [baseAddress, abstractAddress, polygonAddress, nickname]);
+  }, [baseAddress, abstractAddress, polygonAddress]);
 
   if (!baseAddress && !abstractAddress && !polygonAddress) return null;
 
@@ -107,7 +104,7 @@ export function WalletGravityPanel({
             Gravity Voting History &amp; COMO Balance
           </h3>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Voting history covers Polygon and Abstract through the December 2026 migration.
+            Indexed votes on the selected Polygon, Abstract and Base addresses. Win rates use reconciled polls with a sole COMO leader.
           </p>
         </div>
 
@@ -180,7 +177,7 @@ export function WalletGravityPanel({
                 )}
               </div>
               <div className="text-[10px] font-mono text-zinc-500">
-                {baseAddress ? "Base" : "Abstract"} ERC-1155
+                {baseAddress ? "Base ERC-1155" : abstractAddress ? "Abstract ERC-1155" : "Balance unavailable"}
               </div>
             </div>
 
@@ -191,7 +188,7 @@ export function WalletGravityPanel({
               </div>
               <div className="text-[10px] font-mono text-zinc-500 tabular-nums">
                 {data.summary.polygonComoSpent.toLocaleString()} Poly ·{" "}
-                {data.summary.abstractComoSpent.toLocaleString()} Abs
+                {data.summary.abstractComoSpent.toLocaleString()} Abs · {data.summary.baseComoSpent.toLocaleString()} Base
               </div>
             </div>
 
@@ -222,7 +219,7 @@ export function WalletGravityPanel({
               </div>
               <div className="text-[10px] font-mono text-zinc-500 tabular-nums">
                 {data.summary.revealedPolls > 0
-                  ? `${data.summary.winningPolls} / ${data.summary.revealedPolls} revealed polls`
+                  ? `${data.summary.winningPolls} / ${data.summary.revealedPolls} comparable polls`
                   : "No revealed votes"}
               </div>
             </div>
@@ -270,7 +267,7 @@ export function WalletGravityPanel({
                                   : "text-purple-400"
                               }
                             >
-                              {h.chain === "abstract" ? "ABS" : "POLY"}
+                              {h.chain === "base" ? "BASE" : h.chain === "abstract" ? "ABS" : "POLY"}
                             </span>
                             <span>
                               {h.artistId === "artms" ? "ARTMS" : "tripleS"}

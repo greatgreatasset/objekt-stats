@@ -1,10 +1,13 @@
+import { sql } from "drizzle-orm";
 import {
+  blob,
   index,
   integer,
   primaryKey,
   real,
   sqliteTable,
   text,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const artists = sqliteTable("artists", {
@@ -244,6 +247,121 @@ export const syncState = sqliteTable("sync_state", {
   updatedAt: text("updated_at").notNull(),
 });
 
+// Retain Base inputs across ticks. "applied" means the mint and wallet totals
+// committed together but derived views still need publication.
+export const liveMintEvents = sqliteTable(
+  "live_mint_events",
+  {
+    tokenId: integer("token_id").primaryKey(),
+    txHash: text("tx_hash").notNull(),
+    logIndex: integer("log_index").notNull(),
+    blockNumber: integer("block_number").notNull(),
+    mintedAt: text("minted_at").notNull(),
+    minter: text("minter").notNull(),
+    txWalletMints: integer("tx_wallet_mints").notNull(),
+    status: text("status", { enum: ["pending", "applied", "published", "ignored"] }).notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    retryAt: integer("retry_at").notNull().default(0),
+    lastError: text("last_error"),
+    collectionSlug: text("collection_slug"),
+    spinReward: integer("spin_reward", { mode: "boolean" }).notNull().default(false),
+    spinInputSeason: text("spin_input_season"),
+    walletApplied: integer("wallet_applied", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [
+    index("idx_live_mint_queue").on(t.status, t.retryAt, t.blockNumber, t.logIndex),
+    index("idx_live_mint_wallets").on(t.collectionSlug, t.minter, t.mintedAt),
+    index("idx_live_spin_rewards").on(t.collectionSlug, t.minter).where(sql`spin_reward = 1`),
+  ],
+);
+
+// Content-addressed R2 objects with a durable D1 receipt for each compacted batch.
+export const ignoredMintArchives = sqliteTable("ignored_mint_archives", {
+  digest: text("digest").primaryKey(),
+  eventCount: integer("event_count").notNull(),
+  archivedAt: text("archived_at").notNull(),
+});
+
+// Private Base archive. Each compact fact points to the immutable R2 page
+// containing the original row. IDs are local to this database generation.
+export const archiveBatches = sqliteTable("archive_batches", {
+  id: integer("id").primaryKey(),
+  digest: text("digest").notNull().unique(),
+  archivedAt: text("archived_at").notNull(),
+  bytes: integer("bytes").notNull(),
+  mints: integer("mints").notNull(),
+  spins: integer("spins").notNull(),
+  buyers: integer("buyers").notNull(),
+  verifiedAt: text("verified_at"),
+  failureAt: text("failure_at"),
+}, t => [index("idx_archive_check").on(t.verifiedAt)]);
+export const archiveWallets = sqliteTable("archive_wallets", {
+  id: integer("id").primaryKey(),
+  wallet: text("wallet").notNull().unique(),
+});
+export const archiveCards = sqliteTable("archive_cards", {
+  id: integer("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+});
+export const archiveGroups = sqliteTable("archive_groups", {
+  id: integer("id").primaryKey(),
+  roundSlug: text("round_slug").notNull(),
+  memberId: text("member_id").notNull(),
+}, t => [uniqueIndex("idx_archive_group").on(t.roundSlug, t.memberId)]);
+
+export const archivedMints = sqliteTable("archived_mints", {
+  tokenId: integer("token_id").primaryKey(),
+  batchId: integer("batch_id").notNull().references(() => archiveBatches.id),
+  walletId: integer("wallet_id").notNull().references(() => archiveWallets.id),
+  cardId: integer("card_id").notNull().references(() => archiveCards.id),
+  mintDate: text("mint_date").notNull(),
+  spinReward: integer("spin_reward").notNull(),
+  spinInputSeason: text("spin_input_season"),
+}, t => [
+  index("idx_archived_wallets").on(t.cardId, t.walletId, t.mintDate),
+  index("idx_archived_rewards").on(t.cardId, t.walletId).where(sql`spin_reward = 1`),
+]);
+export const archivedSpins = sqliteTable("archived_spins", {
+  txHash: blob("tx_hash").notNull(),
+  logIndex: integer("log_index").notNull(),
+  batchId: integer("batch_id").notNull().references(() => archiveBatches.id),
+}, t => [primaryKey({columns: [t.txHash, t.logIndex]})]);
+export const archivedBuyers = sqliteTable("archived_buyers", {
+  groupId: integer("group_id").notNull().references(() => archiveGroups.id),
+  walletId: integer("wallet_id").notNull().references(() => archiveWallets.id),
+  batchId: integer("batch_id").notNull().references(() => archiveBatches.id),
+  mintCount: integer("mint_count").notNull(),
+}, t => [primaryKey({columns: [t.groupId, t.walletId, t.batchId]})]);
+
+export const storageSamples = sqliteTable("storage_samples", {
+  day: text("day").primaryKey(),
+  bytes: integer("bytes").notNull(),
+});
+
+export const liveSpinQueue = sqliteTable(
+  "live_spin_queue",
+  {
+    txHash: text("tx_hash").notNull(),
+    logIndex: integer("log_index").notNull(),
+    tokenId: integer("token_id").notNull(),
+    blockNumber: integer("block_number").notNull(),
+    spunAt: text("spun_at").notNull(),
+    wallet: text("wallet").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.txHash, t.logIndex] })],
+);
+
+export const liveSyncGuard = sqliteTable("live_sync_guard", {
+  chain: text("chain").primaryKey(),
+  owner: text("owner").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  blockNumber: integer("block_number"),
+  blockHash: text("block_hash"),
+  complete: integer("complete", { mode: "boolean" }).notNull().default(false),
+  publishedAt: text("published_at"),
+});
+
 export const processedLiveMints = sqliteTable(
   "processed_live_mints",
   {
@@ -413,6 +531,40 @@ export const recentTrades = sqliteTable(
   ],
 );
 
+export const tradeTokenEvidence = sqliteTable("trade_token_evidence", {
+  tokenId: integer("token_id").primaryKey(),
+  metadata: text("metadata"),
+  attempts: integer("attempts").notNull().default(0),
+  lastAttempt: integer("last_attempt").notNull().default(0),
+});
+
+export const tradeParticipants = sqliteTable("trade_participants", {
+  scope: text("scope").notNull(),
+  bucket: text("bucket").notNull(),
+  wallet: text("wallet").notNull(),
+}, t => [primaryKey({ columns: [t.scope, t.bucket, t.wallet] })]);
+
+export const gravityReveals = sqliteTable("gravity_reveals", {
+  txHash: text("tx_hash").primaryKey(),
+  pollId: integer("poll_id").notNull(),
+  tokenId: integer("token_id").notNull(),
+  blockNumber: integer("block_number").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  decoded: text("decoded"),
+  resolved: integer("resolved").notNull().default(0),
+  lastAttempt: integer("last_attempt").notNull().default(0),
+}, t => [index("gravity_reveal_retry").on(t.resolved, t.attempts, t.blockNumber),
+  index("gravity_reveal_poll").on(t.pollId)]);
+
+export const gravityCoverage = sqliteTable("gravity_coverage", {
+  pollId: integer("poll_id").primaryKey(),
+  finalizedBlock: integer("finalized_block"),
+  state: text("state").notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  dirty: integer("dirty").notNull().default(1),
+  lastAttempt: integer("last_attempt").notNull().default(0),
+});
+
 export const pendingP2pTransfers = sqliteTable(
   "pending_p2p_transfers",
   {
@@ -555,6 +707,19 @@ export const spinOutcomeStats = sqliteTable("spin_outcome_stats", {
   sampleStartAt: text("sample_start_at"),
   sampleEndAt: text("sample_end_at"),
   updatedAt: text("updated_at").notNull(),
+});
+
+// Keep address membership after processed inputs move into verified archives.
+// Imported outcome totals may not have a corresponding set of addresses.
+export const spinWallets = sqliteTable("spin_wallets", {
+  artistId: text("artist_id").notNull(),
+  wallet: text("wallet").notNull(),
+}, t => [primaryKey({ columns: [t.artistId, t.wallet] })]);
+
+export const spinWalletCoverage = sqliteTable("spin_wallet_coverage", {
+  artistId: text("artist_id").primaryKey(),
+  outcomes: integer("outcomes").notNull(),
+  wallets: integer("wallets").notNull(),
 });
 
 export const spinMemberOutcomeStats = sqliteTable(
@@ -737,6 +902,8 @@ export const processedLiveSpins = sqliteTable(
     inputSupply: integer("input_supply"),
     status: text("status").notNull().default("open"), // "open" | "paired" | "blank"
     syncedAt: text("synced_at").notNull(),
+    blockNumber: integer("block_number"),
+    rewardTokenId: integer("reward_token_id"),
   },
   (t) => [
     primaryKey({ columns: [t.txHash, t.logIndex] }),
@@ -746,7 +913,8 @@ export const processedLiveSpins = sqliteTable(
 );
 
 /**
- * Rolling 45-day per-round distinct minter ledger maintained by live-sync so
+ * Recent portion of the per-round distinct minter ledger. Combine it with
+ * archived_buyers before computing distinct wallets and top shares so
  * multi-member & multi-card drops (e.g. 101–108Z FCOs, 24-member DCOs) compute
  * exact deduplicated `sale_rounds.unique_buyers` and per-member buyer counts
  * in real time rather than falling back to single-collection maximums.
@@ -1165,3 +1333,52 @@ export type GravityWalletPollTotalRow = typeof gravityWalletPollTotals.$inferSel
 export type GravityMemberStatRow = typeof gravityMemberStats.$inferSelect;
 export type GravityLiveVoteRow = typeof gravityLiveVotes.$inferSelect;
 export type GravityWalletNicknameRow = typeof gravityWalletNicknames.$inferSelect;
+
+// One record per supply-bearing card. Review, publication and seasonal
+// reconciliation are distinct, restartable operations.
+export const releaseReviews = sqliteTable("release_reviews", {
+  collectionSlug: text("collection_slug").primaryKey().references(() => collections.slug, { onDelete: "cascade" }),
+  retryAt: integer("retry_at").notNull().default(0),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  checkedAt: integer("checked_at"),
+  dirty: integer("dirty").notNull().default(0),
+  creditPending: integer("credit_pending").notNull().default(0),
+  credit: text("credit"),
+}, (t) => [
+  index("idx_release_due").on(t.retryAt, t.collectionSlug),
+  index("idx_release_publish").on(t.dirty, t.collectionSlug),
+  index("idx_release_credit").on(t.creditPending, t.collectionSlug),
+]);
+
+// Resolve old links via their component cards. Never choose one of several
+// destinations arbitrarily when a previously shared number splits.
+export const releaseAliases = sqliteTable("release_aliases", {
+  slug: text("slug").notNull(),
+  collectionSlug: text("collection_slug").notNull().references(() => collections.slug, { onDelete: "cascade" }),
+}, (t) => [primaryKey({ columns: [t.slug, t.collectionSlug] })]);
+
+export const releaseCuration = sqliteTable("release_curation", {
+  artistId: text("artist_id").primaryKey().references(() => artists.id),
+  version: integer("version").notNull(),
+  revision: text("revision").notNull(),
+  rules: text("rules").notNull(),
+});
+
+// Bounds supplied before this Worker started tracking credits. Never
+// contract a seeded historical window while reversing live evidence.
+export const releaseSeasonBounds = sqliteTable("release_season_bounds", {
+  artistId: text("artist_id").notNull(),
+  season: text("season").notNull(),
+  startAt: text("start_at").notNull(),
+  endAt: text("end_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.artistId, t.season] })]);
+
+// Last usable response and last attempted check are independent. A failed
+// parse must never retire events or make stale data look freshly confirmed.
+export const scheduleChecks = sqliteTable("schedule_checks", {
+  artistId: text("artist_id").primaryKey().references(() => artists.id, { onDelete: "cascade" }),
+  attemptedAt: text("attempted_at").notNull(),
+  succeededAt: text("succeeded_at"),
+  failure: text("failure"),
+});

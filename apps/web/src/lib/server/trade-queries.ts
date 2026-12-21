@@ -22,6 +22,16 @@ import {
 } from "@objekt-stats/stats";
 import type { ArtistSlug } from "./queries";
 
+function displayedRates(row: {
+  avgExchangeRate: number;
+  sameClassAvgRate: number;
+}) {
+  return {
+    avgExchangeRate: Math.round(row.avgExchangeRate * 10000) / 10000,
+    sameClassAvgRate: Math.round(row.sameClassAvgRate * 10000) / 10000,
+  };
+}
+
 function normalizeArtist(input?: string): ArtistSlug {
   return input === "artms" ? "artms" : "triples";
 }
@@ -398,7 +408,12 @@ export const getTradesDashboard = createServerFn({ method: "GET" })
       0,
     );
 
+    const coverage = await env.DB.prepare(`SELECT count(*) AS pending, min(transferred_at) AS oldest,
+      (SELECT last_indexed_timestamp FROM sync_state WHERE chain='base') AS captured
+      FROM pending_p2p_transfers WHERE status='open' AND chain='base'`)
+      .first<{ pending:number; oldest:string|null; captured:string|null }>();
     return {
+      coverage,
       artist: artist ?? null,
       members: memberList,
       editionGridSummary,
@@ -417,6 +432,7 @@ export const getTradesDashboard = createServerFn({ method: "GET" })
             : null;
         return {
           ...row,
+          ...displayedRates(row),
           memberCode: m?.code ?? "",
           memberName: m?.name ?? row.memberId,
           memberFullName: m?.fullName ?? "",
@@ -477,6 +493,7 @@ export const getTradesDashboard = createServerFn({ method: "GET" })
 
         return {
           ...c,
+          ...displayedRates(c),
           memberCode: m?.code ?? "",
           memberName: m?.name ?? c.rawMemberName,
           hexColor: m?.hexColor ?? c.backgroundColor ?? "#71717a",

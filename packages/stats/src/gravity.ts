@@ -226,15 +226,18 @@ export function decodeAbstractRevealCalldata(
   const offset = Number(readWordBigInt(body, 3));
 
   const arrayWordStart = Math.floor(arrayByteOffset / 32);
-  if (arrayWordStart * 64 + 64 > body.length) return null;
+  if (arrayByteOffset !== 128 || arrayWordStart * 64 + 64 > body.length ||
+      ![tokenId, pollId, offset].every(Number.isSafeInteger)) return null;
   const length = Number(readWordBigInt(body, arrayWordStart));
   if (!Number.isFinite(length) || length < 0 || length > 10_000) return null;
 
   const candidateIds: number[] = [];
   for (let i = 0; i < length; i++) {
     const tupleWord = arrayWordStart + 1 + i * 2;
-    if ((tupleWord + 2) * 64 > body.length) break;
-    candidateIds.push(Number(readWordBigInt(body, tupleWord)));
+    if ((tupleWord + 2) * 64 > body.length) return null;
+    const candidate = Number(readWordBigInt(body, tupleWord));
+    if (!Number.isSafeInteger(candidate)) return null;
+    candidateIds.push(candidate);
   }
 
   return { tokenId, pollId, offset, candidateIds };
@@ -1523,7 +1526,7 @@ export function computePollAnalytics(input: {
   const lastHourComoPct =
     totalComo > 0 ? round2((lastHourComo / totalComo) * 100) : 0;
 
-  // Candidate standings & 1-wallet-1-vote vs COMO comparison
+  // Candidate standings by unique supporters and COMO
   const descriptorById = new Map<number, CandidateDescriptorInput>();
   for (const c of input.candidates) {
     descriptorById.set(c.candidateId, c);
@@ -1599,11 +1602,12 @@ export function computePollAnalytics(input: {
   let decisiveTopVoters: number | null = null;
 
   if (revealedComo > 0 && byComo.length > 0 && byComo[0]!.comoAmount > 0) {
-    comoWinnerCandidateId = byComo[0]!.candidateId;
-    if (byVoters.length > 0 && byVoters[0]!.uniqueVoters > 0) {
-      voterWinnerCandidateId = byVoters[0]!.candidateId;
-      flippedByWhales = comoWinnerCandidateId !== voterWinnerCandidateId;
-    }
+    if (byComo[0]!.comoAmount !== byComo[1]?.comoAmount)
+      comoWinnerCandidateId = byComo[0]!.candidateId;
+    if (byVoters[0]?.uniqueVoters && byVoters[0].uniqueVoters !== byVoters[1]?.uniqueVoters)
+      voterWinnerCandidateId = byVoters[0].candidateId;
+    flippedByWhales = comoWinnerCandidateId !== null && voterWinnerCandidateId !== null &&
+      comoWinnerCandidateId !== voterWinnerCandidateId;
 
     if (byComo.length >= 2) {
       winningMarginComo = Math.max(
@@ -1613,7 +1617,7 @@ export function computePollAnalytics(input: {
       winningMarginPct = round2((winningMarginComo / revealedComo) * 100);
 
       // Find minimum top N voters of winner whose removal drops #1 strictly below #2
-      const winnerAcc = candMap.get(comoWinnerCandidateId);
+      const winnerAcc = comoWinnerCandidateId === null ? undefined : candMap.get(comoWinnerCandidateId);
       if (winnerAcc && winningMarginComo > 0) {
         const winnerVotersDesc = Array.from(winnerAcc.voterComo.values()).sort(
           (a, b) => b - a,

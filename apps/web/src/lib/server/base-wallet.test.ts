@@ -103,6 +103,34 @@ test("links the exact migration set, keeps the first native mint and resumes at 
   assert.deepEqual(updated.logs, base.logs);
 });
 
+test("a pasted address checks Base before Abstract and can be scoped to one chain", async (t) => {
+  const { fakeFetch, starts } = mockChain();
+  t.mock.method(globalThis, "fetch", fakeFetch);
+  const pasted = { ...identity, address: user, inputType: "address" as const };
+  const both = await loadWalletHistory(pasted, "https://example.test", bucket);
+  assert.equal(both.base?.address, user);
+  assert.equal(both.abstract?.address, old);
+  assert.ok(starts.length);
+  starts.length = 0;
+  const legacy = await loadWalletHistory(
+    { ...pasted, address: old },
+    "https://example.test",
+    bucket,
+    "abstract",
+  );
+  assert.equal(legacy.base, null);
+  assert.equal(legacy.abstract?.address, old);
+  assert.equal(starts.length, 0);
+  const baseOnly = await loadWalletHistory(
+    pasted,
+    "https://example.test",
+    bucket,
+    "base",
+  );
+  assert.equal(baseOnly.abstract, null);
+  assert.equal(baseOnly.base?.address, user);
+});
+
 test("does not attribute a different wallet's history when the token sets disagree", async (t) => {
   t.mock.method(globalThis, "fetch", mockChain({ oldId: 99 }).fakeFetch);
   const data = await loadWalletHistory(

@@ -25,6 +25,54 @@ import {
 
 export type GravityArtistSlug = "triples" | "artms";
 
+// Legacy snapshots could mark mismatched polls final and break ties by
+// candidate ID. Validate those rows at read time without rewriting the backup.
+async function checkPolls(
+  rows: Array<typeof gravityPolls.$inferSelect>,
+  artistId: string,
+) {
+  const checks = await env.DB.prepare(
+    `SELECT p.cosmo_poll_id id,g.state,
+    sum(c.como_rank=1) como,sum(c.voter_rank=1) supporters,sum(c.como_amount) amount,
+    max(CASE WHEN c.como_rank=1 THEN c.candidate_id END) leader,
+    max(CASE WHEN c.voter_rank=1 THEN c.candidate_id END) popular
+    FROM gravity_polls p LEFT JOIN gravity_coverage g ON g.poll_id=p.cosmo_poll_id
+    LEFT JOIN gravity_poll_candidates c USING(cosmo_poll_id)
+    WHERE p.artist_id=? GROUP BY p.cosmo_poll_id`,
+  )
+    .bind(artistId)
+    .all<{
+      id: number;
+      state: string | null;
+      como: number;
+      supporters: number;
+      amount: number;
+      leader: number;
+      popular: number;
+    }>();
+  const byId = new Map(checks.results.map((r) => [r.id, r]));
+  for (const p of rows) {
+    const r = byId.get(p.cosmoPollId);
+    p.finalized =
+      !!r &&
+      p.finalized &&
+      (p.chain !== "base" || r.state === "complete") &&
+      p.totalComo > 0 &&
+      p.totalComo === p.officialTotalComo &&
+      p.revealedComo === p.totalComo &&
+      p.totalVotes === p.revealedVotes &&
+      p.totalComo === r.amount;
+    p.comoWinnerCandidateId = p.finalized && r?.como === 1 ? r.leader : null;
+    p.voterWinnerCandidateId =
+      p.finalized && r?.supporters === 1 ? r.popular : null;
+    p.flippedByWhales =
+      p.comoWinnerCandidateId !== null &&
+      p.voterWinnerCandidateId !== null &&
+      p.comoWinnerCandidateId !== p.voterWinnerCandidateId;
+    if (p.comoWinnerCandidateId === null) p.decisiveTopVoters = null;
+  }
+}
+
 function normalizeArtist(input?: string): GravityArtistSlug {
   return input?.toLowerCase() === "artms" ? "artms" : "triples";
 }
@@ -191,7 +239,7 @@ export const getGravityOverview = createServerFn({ method: "GET" })
           .from(syncState)
           .where(
             inArray(syncState.chain, [
-              "base_gravity",
+              "base_gravity_capture",
               "abstract_gravity",
               `gravity_voters_${artistId}`,
             ]),
@@ -202,7 +250,7 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       topVoterRows = vRes;
       memberStatRows = mRes;
       gravitySyncRow =
-        syncRes.find((s) => s.chain === "base_gravity") ??
+        syncRes.find((s) => s.chain === "base_gravity_capture") ??
         syncRes.find((s) => s.chain === "abstract_gravity");
       const voterCountRow = syncRes.find((s) => s.chain === `gravity_voters_${artistId}`);
       uniqueVotersAllTime =
@@ -212,6 +260,7 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       // Migration 0016 not yet applied
     }
 
+    await checkPolls(pollRows, artistId);
     const pollById = new Map(pollRows.map((p) => [p.cosmoPollId, p] as const));
     const gravityById = new Map(gravityRows.map((g) => [g.cosmoId, g] as const));
     const pollsByGravity = new Map<number, Array<typeof gravityPolls.$inferSelect>>();
@@ -226,7 +275,7 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       .filter((p) => p.flippedByWhales && p.totalComo > 0)
       .sort((a, b) => b.totalComo - a.totalComo);
     const closestPolls = pollRows
-      .filter((p) => p.revealedComo >= 2_500 && p.winningMarginPct > 0)
+      .filter((p) => p.finalized && p.comoWinnerCandidateId !== null && p.revealedComo >= 2_500 && p.winningMarginPct > 0)
       .sort((a, b) => a.winningMarginPct - b.winningMarginPct || b.totalComo - a.totalComo)
       .slice(0, 12);
 
@@ -358,8 +407,10 @@ export const getGravityOverview = createServerFn({ method: "GET" })
         top10SharePct: g.top10SharePct,
         avgGini,
         avgLastHourPct,
-        flippedPollsCount: g.flippedPollsCount,
-        winnerSummary: g.winnerSummary,
+        flippedPollsCount: gPolls.filter(p => p.flippedByWhales).length,
+        winnerSummary: !gPolls.length || gPolls.some(p => !p.finalized)
+          ? (status === "ended" ? "Partial coverage" : null)
+          : gPolls.some(p => p.comoWinnerCandidateId === null) ? "COMO tie" : g.winnerSummary ?? "Reconciled",
         decisiveTopVoters: mainPoll?.decisiveTopVoters ?? null,
         winningMarginPct:
           mainPoll && mainPoll.revealedComo > 0 ? mainPoll.winningMarginPct : null,
@@ -371,7 +422,7 @@ export const getGravityOverview = createServerFn({ method: "GET" })
     // Macro KPIs
     let totalComo = 0;
     let polygonComo = 0;
-    let abstractComo = 0;
+    let abstractComo = 0, baseComo = 0;
     let totalVotes = 0;
     let revealedPollsCount = 0;
     let flippedPollsCount = 0;
@@ -384,8 +435,9 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       totalComo += p.totalComo;
       totalVotes += p.totalVotes;
       if (p.chain === "polygon") polygonComo += p.totalComo;
-      else abstractComo += p.totalComo;
-      if (p.revealedComo > 0) revealedPollsCount++;
+      else if (p.chain === "base") baseComo += p.totalComo;
+      else if (p.chain === "abstract") abstractComo += p.totalComo;
+      if (p.finalized && p.comoWinnerCandidateId !== null && p.voterWinnerCandidateId !== null) revealedPollsCount++;
       if (p.flippedByWhales) flippedPollsCount++;
       if (p.totalComo > 0 && p.uniqueVoters >= 5) {
         votedPollsCount++;
@@ -400,7 +452,8 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       totalPolls: pollRows.length,
       totalComo,
       polygonComo,
-      abstractComo,
+      abstractComo, baseComo,
+      partial: pollRows.filter(p => !p.finalized).length,
       totalVotes,
       uniqueVotersAllTime,
       avgTop10SharePct:
@@ -575,6 +628,8 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       correlation,
       syncStatus: gravitySyncRow
         ? {
+            chain: gravitySyncRow.chain === "base_gravity_capture" ? "Base" : "Abstract",
+            capturedAt: gravitySyncRow.lastIndexedTimestamp,
             lastBlock: gravitySyncRow.lastIndexedBlock,
             updatedAt: gravitySyncRow.updatedAt,
           }
@@ -627,6 +682,7 @@ export const getGravityDetail = createServerFn({ method: "GET" })
         .orderBy(desc(gravities.startAt), desc(gravities.cosmoId)),
     ]);
 
+    await checkPolls(polls,gravity.artistId);
     const selectedPoll =
       (data.pollId
         ? polls.find((p) => p.cosmoPollId === data.pollId)

@@ -1,15 +1,36 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { DataTime, useLiveRefresh } from "../../components/DataTime";
+import { releaseType } from "../../lib/catalog";
+import { isSoloDrop } from "../../lib/round-display";
+import {
+  Link,
+  createFileRoute,
+  redirect,
+  notFound,
+} from "@tanstack/react-router";
 import { ArrowLeft, Check, Copy, ExternalLink } from "lucide-react";
 import { useMemo, useState } from "react";
 import { apolloCollectionUrl, apolloEventUrl } from "@objekt-stats/stats";
-import { getRoundDetail } from "../../lib/server/queries";
+import { getRoundDetail, getRoundSuccessors } from "../../lib/server/queries";
 
 export const Route = createFileRoute("/rounds/$slug")({
-  loader: ({ params }) => getRoundDetail({ data: params.slug }),
+  loader: async ({ params }) => {
+    const result = await getRoundDetail({ data: params.slug });
+    if (result && result.round.slug !== params.slug)
+      throw redirect({
+        to: "/rounds/$slug",
+        params: { slug: result.round.slug },
+      });
+    if (result) return result;
+    const successors = await getRoundSuccessors({ data: params.slug });
+    if (!successors.length) throw notFound();
+    return { successors };
+  },
   head: ({ loaderData }) => {
     if (!loaderData) {
       return { meta: [{ title: "Sale Round Not Found — Objekt Stats" }] };
     }
+    if ("successors" in loaderData)
+      return { meta: [{ title: "Release split — Objekt Stats" }] };
     const { round, leaderboard, collections } = loaderData;
     const topByBuyers = [...leaderboard].sort(
       (a, b) =>
@@ -17,13 +38,21 @@ export const Route = createFileRoute("/rounds/$slug")({
     )[0];
     const artistLabel = round.artistId === "artms" ? "ARTMS" : "tripleS";
     const title = `${artistLabel} ${round.title} — Objekt Stats`;
-    const isSolo = round.participatingMembers === 1;
-    const desc =
-      isSolo && topByBuyers
-        ? `${topByBuyers.memberName} solo drop: ${round.uniqueBuyers.toLocaleString()} unique buyers minted ${round.totalMints.toLocaleString()} Objekts across ${collections.length} card${collections.length === 1 ? "" : "s"}.`
+    const isSolo = isSoloDrop(round);
+    const summary = !loaderData.shareVerified
+      ? `Explore ${artistLabel} Objekt cards and mint activity for ${round.title}.`
+      : isSolo && topByBuyers
+        ? `${topByBuyers.memberName} solo drop: ${round.uniqueBuyers.toLocaleString()} wallets received ${round.totalMints.toLocaleString()} Objekts across ${collections.length} card${collections.length === 1 ? "" : "s"}.`
         : topByBuyers
-          ? `${round.uniqueBuyers.toLocaleString()} unique buyers minted ${round.totalMints.toLocaleString()} Objekts across ${round.participatingMembers} members. #1 by buyers: ${topByBuyers.memberName} (${topByBuyers.uniqueBuyers.toLocaleString()} buyers, ${topByBuyers.mintCount.toLocaleString()} mints).`
+          ? `${round.uniqueBuyers.toLocaleString()} estimated buyers · ${loaderData.eligibleMints.toLocaleString()} eligible mints across ${round.participatingMembers} members. Top by buyers is ${topByBuyers.memberName} (${topByBuyers.uniqueBuyers.toLocaleString()}).`
           : `${round.totalMints.toLocaleString()} total Objekts minted in ${round.title}.`;
+    const desc =
+      summary +
+      " " +
+      recapStatus(
+        loaderData.baseSync?.lastIndexedTimestamp,
+        loaderData.shareVerified,
+      );
     return {
       meta: [
         { title },
@@ -35,54 +64,103 @@ export const Route = createFileRoute("/rounds/$slug")({
       ],
     };
   },
+  notFoundComponent: () => (
+    <section className="space-y-3">
+      <h1 className="text-xl font-semibold text-white">Release not found</h1>
+      <Link to="/rounds" className="underline">
+        Search all releases
+      </Link>
+    </section>
+  ),
   component: RoundDetailPage,
 });
 
+function recapStatus(timestamp: string | null | undefined, verified: boolean) {
+  const when = timestamp
+    ? "Base through " + timestamp.slice(0, 16).replace("T", " ") + " UTC."
+    : "Base update time unavailable.";
+  return (
+    when +
+    " " +
+    (verified
+      ? "Wallet activity estimates demand. Payment is unverified."
+      : "Counts or distribution remain unverified.")
+  );
+}
+
 function RoundDetailPage() {
   const data = Route.useLoaderData();
+  if (data && "successors" in data) {
+    return (
+      <section className="rounded-lg border border-zinc-800 bg-[#121215] p-6 space-y-3">
+        <h1 className="text-lg font-semibold text-white">
+          This release was split
+        </h1>
+        <p className="text-sm text-zinc-400">
+          The cards on the original page now belong to these releases.
+        </p>
+        {data.successors.map((r) => (
+          <Link
+            key={r.slug}
+            to="/rounds/$slug"
+            params={{ slug: r.slug }}
+            className="block text-zinc-200 underline underline-offset-4"
+          >
+            {r.title}
+          </Link>
+        ))}
+      </section>
+    );
+  }
+
+  return <ReleaseView key={data.round.slug} data={data} />;
+}
+
+function ReleaseView({
+  data,
+}: {
+  data: NonNullable<Awaited<ReturnType<typeof getRoundDetail>>>;
+}) {
+  useLiveRefresh(data.refreshing, data.nextBoundary);
+  const [fullDaily, setFullDaily] = useState(false);
+  const [copyText, setCopyText] = useState("");
   const [copied, setCopied] = useState(false);
   const [metric, setMetric] = useState<"buyers" | "mints">("buyers");
   const [previewSort, setPreviewSort] = useState<"sales" | "member">("sales");
   const [collectionFilter, setCollectionFilter] = useState<string>("all");
 
-  if (!data) {
-    return (
-      <div className="rounded-lg border border-zinc-800/90 bg-[#121215] p-8 text-center space-y-3">
-        <h1 className="text-lg font-semibold text-white">Sale round not found</h1>
-        <Link
-          to="/rounds"
-          className="inline-flex items-center gap-1.5 text-sm text-zinc-300 hover:text-white underline underline-offset-4"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to sale rounds
-        </Link>
-      </div>
-    );
-  }
-
   const {
     round,
-    abstractSync,
+    baseSync,
     apolloSupply,
     leaderboard,
     collections,
     dailyCurve,
+    chartedMints,
+    dailyComplete,
+    totalsMatch,
+    walletsVerified,
+    eligibleMints,
+    pairedRewards,
+    recipientWallets,
+    shareVerified,
     correlatedEvents,
   } = data;
 
-  const isSyncCatchingUpForRound = (() => {
-    if (
-      !abstractSync?.lastIndexedTimestamp ||
-      abstractSync.lagMinutes === null ||
-      abstractSync.lagMinutes < 30
-    ) {
-      return false;
+  const useMonths = dailyCurve.length > 62 && !fullDaily;
+  const activity = useMemo(() => {
+    if (!useMonths) return dailyCurve;
+    const months = new Map<string, number>();
+    for (const d of dailyCurve) {
+      const month = d.mintDate.slice(0, 7);
+      months.set(month, (months.get(month) ?? 0) + d.mintCount);
     }
-    const syncMs = Date.parse(abstractSync.lastIndexedTimestamp);
-    const roundEndMs = Date.parse(round.endAt ?? round.startAt);
-    if (Number.isNaN(syncMs) || Number.isNaN(roundEndMs)) return false;
-    return syncMs - roundEndMs <= 6 * 60 * 60 * 1000;
-  })();
+    return [...months].map(([mintDate, mintCount]) => ({
+      mintDate,
+      mintCount,
+    }));
+  }, [dailyCurve, useMonths]);
+  const maxDay = activity.reduce((max, d) => Math.max(max, d.mintCount), 1);
 
   const sortedLeaderboard = useMemo(() => {
     const copy = [...leaderboard];
@@ -113,14 +191,15 @@ function RoundDetailPage() {
     0,
   );
   const estGrossUsd =
-    round.unitPriceUsd && round.unitPriceUsd > 0
-      ? round.totalMints * round.unitPriceUsd
+    totalsMatch && !['mixed','dual_distribution','unverified','reward'].includes(round.saleMechanic) && round.unitPriceUsd && round.unitPriceUsd > 0
+      ? eligibleMints * round.unitPriceUsd
       : null;
 
-  const isSoloRound = round.participatingMembers === 1;
-  const soloRow = isSoloRound ? sortedLeaderboard[0] ?? null : null;
+  const isSoloRound = isSoloDrop(round);
+  const showCards = isSoloRound || !round.participatingMembers;
+  const soloRow = isSoloRound ? (sortedLeaderboard[0] ?? null) : null;
   const soloCardsRanked = useMemo(() => {
-    if (!isSoloRound) return [];
+    if (!showCards) return [];
     return [...collections].sort(
       (a, b) =>
         b.totalMints - a.totalMints ||
@@ -128,34 +207,45 @@ function RoundDetailPage() {
           numeric: true,
         }),
     );
-  }, [collections, isSoloRound]);
+  }, [collections, showCards]);
   const maxSoloCardMints = Math.max(
     1,
     ...soloCardsRanked.map((c) => c.totalMints),
   );
-  const syncChainLabel = abstractSync?.chain === "base" ? "Base" : "Abstract";
 
   const nonPopularityReason =
-    round.saleMechanic === "solo_select"
-      ? "Single-member solo COSMO shop drop — excluded from cross-member Demand Index averages because only one member participated, while full sales, unique buyers, and per-card stats are tracked here."
-      : round.saleMechanic === "subscription"
-      ? "COSMO Talk Pass+ monthly subscriber drop — reflects recurring talk subscriptions rather than a one-off public shop drop."
-      : round.saleMechanic === "reward"
-        ? "Free event reward, set-completion bonus, promotional/tour drop, or Special Class (SCO) grid completion — not a paid public shop sale."
-        : round.saleMechanic === "physical_scan"
-          ? "Physical Objekt QR scan (A-series) — reflects album/merch code scans rather than digital shop sales."
-          : round.saleMechanic === "unit_random"
-            ? "Random unit-pack draw — fans buy a unit pack and receive a random member from that unit."
-            : round.saleMechanic === "random_pack"
-              ? "Random pack draw — uniform odds pull every member toward equal share."
-              : round.saleMechanic === "dual_distribution"
-                ? "Dual fanclub/follower airdrop + shop release — initial mass drop pulls member totals toward equal share."
-                : "Excluded from member popularity trend averages.";
+    round.saleMechanic === "unverified"
+      ? "Distribution details are pending. Mints count toward supply only."
+      : round.saleMechanic === "mixed"
+        ? "Includes probable Spin rewards. The paid share is unknown."
+        : round.saleMechanic === "solo_select"
+          ? "Single-member solo COSMO shop drop — excluded from cross-member Demand Index averages because only one member participated, while full sales, unique buyers, and per-card stats are tracked here."
+          : round.saleMechanic === "subscription"
+            ? "COSMO Talk Pass+ monthly subscriber drop — reflects recurring talk subscriptions rather than a one-off public shop drop."
+            : round.saleMechanic === "reward"
+              ? "Free event reward, set-completion bonus, promotional/tour drop, or Special Class (SCO) grid completion — not a paid public shop sale."
+              : round.saleMechanic === "physical_scan"
+                ? "Physical Objekt QR scan (A-series) — reflects album/merch code scans rather than digital shop sales."
+                : round.saleMechanic === "unit_random"
+                  ? "Random unit-pack draw — fans buy a unit pack and receive a random member from that unit."
+                  : round.saleMechanic === "random_pack"
+                    ? "Random member assignments cannot measure member choice."
+                    : round.saleMechanic === "dual_distribution"
+                      ? "Dual fanclub/follower airdrop + shop release — initial mass drop pulls member totals toward equal share."
+                      : "Excluded from member popularity trend averages.";
 
   const copyRecap = async () => {
     const artistLabel = round.artistId === "artms" ? "ARTMS" : "tripleS";
     let text: string;
-    if (isSoloRound) {
+    if (!shareVerified) {
+      text = [
+        `${artistLabel} — ${round.title} (${round.startAt.slice(0, 10)})`,
+        ...(totalsMatch && dailyComplete && baseSync && !baseSync.incomplete
+          ? [`${round.totalMints.toLocaleString()} Objekts minted`]
+          : []),
+        `https://objektstats.com/rounds/${round.slug}`,
+      ].join("\n");
+    } else if (isSoloRound) {
       const mpb =
         round.uniqueBuyers > 0
           ? (round.totalMints / round.uniqueBuyers).toFixed(2)
@@ -171,14 +261,15 @@ function RoundDetailPage() {
       });
       text = [
         `${artistLabel} — ${round.title} (${round.startAt.slice(0, 10)})`,
-        `${round.uniqueBuyers.toLocaleString()} Unique Buyers · ${round.totalMints.toLocaleString()} Total Mints across ${soloCardsRanked.length} card${soloCardsRanked.length === 1 ? "" : "s"} (${mpb}/buyer)`,
+        `${round.uniqueBuyers.toLocaleString()} estimated wallets · ${round.totalMints.toLocaleString()} Total Mints across ${soloCardsRanked.length} card${soloCardsRanked.length === 1 ? "" : "s"} (${mpb}/buyer)`,
         "",
         ...cardLines,
         "",
         `Full stats: https://objektstats.com/rounds/${round.slug}`,
       ].join("\n");
     } else {
-      const modeLabel = metric === "buyers" ? "Unique Buyers" : "Total Mints";
+      const modeLabel =
+        metric === "buyers" ? "Estimated buyers" : "Eligible mints";
       const topLines = sortedLeaderboard.slice(0, 10).map((r) => {
         if (metric === "buyers") {
           return `#${r.uniqueBuyersRank} ${r.memberName} — ${r.uniqueBuyers.toLocaleString()} buyers (${r.mintCount.toLocaleString()} mints, ${r.mintsPerBuyer.toFixed(1)}/buyer | ${r.uniqueBuyersRelativeIndex.toFixed(2)}×)`;
@@ -187,19 +278,26 @@ function RoundDetailPage() {
       });
       text = [
         `${artistLabel} — ${round.title} (${round.startAt.slice(0, 10)}) · Ranked by ${modeLabel}`,
-        `${round.uniqueBuyers.toLocaleString()} Unique Buyers · ${round.totalMints.toLocaleString()} Total Mints across ${round.participatingMembers} members`,
+        `${round.uniqueBuyers.toLocaleString()} estimated buyers · ${eligibleMints.toLocaleString()} eligible mints across ${round.participatingMembers} members`,
+        ...(pairedRewards
+          ? [
+              `${round.totalMints.toLocaleString()} total mints including ${pairedRewards.toLocaleString()} probable Spin rewards`,
+            ]
+          : []),
         "",
         ...topLines,
         "",
         `Full stats: https://objektstats.com/rounds/${round.slug}`,
       ].join("\n");
     }
+    text += "\n" + recapStatus(baseSync?.lastIndexedTimestamp, shareVerified);
+    setCopyText("");
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard unavailable in insecure context
+      setCopyText(text);
     }
   };
 
@@ -213,7 +311,7 @@ function RoundDetailPage() {
             className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition-colors"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            All {round.artistId === "artms" ? "ARTMS" : "tripleS"} Sale Rounds
+            All {round.artistId === "artms" ? "ARTMS" : "tripleS"} releases
           </Link>
 
           <button
@@ -235,6 +333,17 @@ function RoundDetailPage() {
           </button>
         </div>
 
+        {copyText && (
+          <label className="block text-sm">
+            Select and copy this recap
+            <textarea
+              readOnly
+              onFocus={(e) => e.target.select()}
+              className="mt-2 block min-h-32 w-full rounded-lg border border-zinc-700 p-3"
+              value={copyText}
+            />
+          </label>
+        )}
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-zinc-400">
             <span className="text-zinc-200">{round.season}</span>
@@ -250,18 +359,19 @@ function RoundDetailPage() {
                     : "text-amber-400"
               }
             >
-              {round.includeInPopularity
-                ? `paid · ${round.saleMechanic}`
-                : round.saleMechanic === "solo_select"
-                  ? "paid · solo drop"
-                  : `excluded · ${round.saleMechanic}`}
+              {releaseType(round.saleMechanic)} ·{" "}
+              {round.includeInPopularity ? "Ranked" : "Outside rankings"}
             </span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
             {round.title}
           </h1>
-          <p className="font-mono text-xs text-zinc-500">
-            Indexed window: {round.startAt.slice(0, 16).replace("T", " ")} UTC
+          <DataTime
+            iso={baseSync?.lastIndexedTimestamp}
+            status={baseSync?.status}
+          />
+          <p className="font-mono text-xs text-zinc-400">
+            Mint activity · {round.startAt.slice(0, 16).replace("T", " ")} UTC
             {round.endAt
               ? ` → ${round.endAt.slice(0, 16).replace("T", " ")} UTC`
               : ""}
@@ -271,7 +381,13 @@ function RoundDetailPage() {
         {/* Inline Metric Strip */}
         <div className="flex flex-wrap items-baseline gap-x-8 gap-y-3 pt-1">
           <div>
-            <div className="text-xs text-zinc-500">Unique Buyers</div>
+            <div className="text-xs text-zinc-500">
+              {walletsVerified
+                ? pairedRewards
+                  ? "Est. buyers"
+                  : "Distinct wallets"
+                : "Wallets · unverified"}
+            </div>
             <div className="mt-0.5 font-mono text-xl font-semibold text-white tabular-nums">
               {round.uniqueBuyers.toLocaleString()}
             </div>
@@ -286,10 +402,10 @@ function RoundDetailPage() {
           <div className="hidden sm:block h-7 w-px bg-zinc-800 self-center" />
           <div>
             <div className="text-xs text-zinc-500">
-              {isSoloRound ? "Cards" : "Members"}
+              {showCards ? "Cards" : "Members"}
             </div>
             <div className="mt-0.5 font-mono text-xl font-semibold text-white tabular-nums">
-              {isSoloRound ? collections.length : round.participatingMembers}
+              {showCards ? collections.length : round.participatingMembers}
             </div>
           </div>
           {isSoloRound && soloRow && (
@@ -307,7 +423,7 @@ function RoundDetailPage() {
             <>
               <div className="hidden sm:block h-7 w-px bg-zinc-800 self-center" />
               <div>
-                <div className="text-xs text-zinc-500">List-Price Gross</div>
+                <div className="text-xs text-zinc-500">List-price equivalent</div>
                 <div className="mt-0.5 font-mono text-xl font-semibold text-white tabular-nums">
                   ${Math.round(estGrossUsd).toLocaleString()}
                 </div>
@@ -315,30 +431,26 @@ function RoundDetailPage() {
             </>
           )}
         </div>
+        {pairedRewards > 0 && (
+          <p className="text-xs leading-5 text-zinc-400">
+            {recipientWallets !== null &&
+              `${recipientWallets.toLocaleString()} wallets received cards. `}
+            Supply includes {pairedRewards.toLocaleString()} probable Spin{" "}
+            {pairedRewards === 1 ? "reward" : "rewards"}. Rankings and gross
+            estimates use {eligibleMints.toLocaleString()} eligible mints.{" "}
+            Wallet and timing matches can miss rewards or mistake a purchase for
+            one.
+          </p>
+        )}
       </header>
 
-      {isSyncCatchingUpForRound && abstractSync?.lastIndexedTimestamp && (
-        <div className="rounded-lg border-l-2 border-l-amber-400 border border-zinc-800/90 bg-[#121215] px-4 py-3 text-xs text-zinc-300 space-y-0.5">
-          <p className="font-semibold text-amber-300">
-            Live sync catching up on active drop
-          </p>
-          <p className="text-zinc-400">
-            {syncChainLabel} indexing is currently through{" "}
-            <span className="font-mono text-zinc-200">
-              {abstractSync.lastIndexedTimestamp.slice(0, 16).replace("T", " ")}{" "}
-              UTC
-            </span>{" "}
-            (block{" "}
-            <span className="font-mono">
-              #{abstractSync.lastIndexedBlock.toLocaleString()}
-            </span>
-            , ~
-            {abstractSync.lagMinutes !== null && abstractSync.lagMinutes >= 60
-              ? `${(abstractSync.lagMinutes / 60).toFixed(1)}h`
-              : `${abstractSync.lagMinutes}m`}{" "}
-            behind chain head). Mints after that timestamp will appear as the
-            cron catches up.
-          </p>
+      {(!totalsMatch || !baseSync || baseSync.incomplete) && (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-400/5 px-4 py-3 text-xs text-amber-200">
+          {!totalsMatch
+            ? "The card and member counts are being reconciled. Totals may change."
+            : "Live updates are incomplete. Recent mints may be missing."}
+          {baseSync?.lastIndexedTimestamp &&
+            ` Last Base block scanned at ${baseSync.lastIndexedTimestamp.slice(0, 16).replace("T", " ")} UTC.`}
         </div>
       )}
 
@@ -429,10 +541,13 @@ function RoundDetailPage() {
                 </span>
                 {apolloSupply.medianMarketPriceUsd !== null && (
                   <span>
-                    <span className="text-zinc-500">Median Market:</span>{" "}
+                    <span className="text-zinc-500">Median of card medians</span>{" "}
                     <strong className="text-amber-300">
                       ${apolloSupply.medianMarketPriceUsd.toFixed(2)}
                     </strong>
+                    {" · "}{apolloSupply.pricedCards}/{apolloSupply.totalCollections} cards, equal weight
+                    {" · "}oldest price {apolloSupply.oldestPriceAt?.slice(0,10) ?? "date unknown"}
+                    {" · "}oldest fetch {apolloSupply.oldestFetchAt?.slice(0,10) ?? "unknown"}
                     {apolloSupply.totalListings > 0 && (
                       <span className="text-zinc-500">
                         {" "}
@@ -466,7 +581,7 @@ function RoundDetailPage() {
       )}
 
       {/* Member Demand Ranking OR Solo Drop Card Breakdown */}
-      {isSoloRound ? (
+      {showCards ? (
         <section className="rounded-lg border border-zinc-800/90 bg-[#121215]">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/90 px-4 py-4 sm:px-5">
             <div className="space-y-0.5">
@@ -492,7 +607,7 @@ function RoundDetailPage() {
                 )}
               </div>
               <p className="text-xs text-zinc-400">
-                Per-card on-chain mints and share across this solo drop
+                Per-card on-chain mints and share across this release
                 {soloRow && soloRow.topBuyerSharePct !== null
                   ? ` · Top single wallet: ${soloRow.topBuyerSharePct.toFixed(1)}% of drop`
                   : ""}
@@ -511,8 +626,13 @@ function RoundDetailPage() {
           <div className="divide-y divide-zinc-800/60">
             {soloCardsRanked.map((c, idx) => {
               const sharePct =
-                round.totalMints > 0 ? (c.totalMints / round.totalMints) * 100 : 0;
-              const pctWidth = Math.max(3, (c.totalMints / maxSoloCardMints) * 100);
+                round.totalMints > 0
+                  ? (c.totalMints / round.totalMints) * 100
+                  : 0;
+              const pctWidth = Math.max(
+                3,
+                (c.totalMints / maxSoloCardMints) * 100,
+              );
               return (
                 <a
                   key={c.slug}
@@ -548,9 +668,11 @@ function RoundDetailPage() {
                       </span>
                       {c.uniqueMinters > 0 && (
                         <span className="hidden sm:inline text-xs text-zinc-500">
-                          {c.uniqueMinters.toLocaleString()} buyers ·{" "}
-                          {(c.totalMints / Math.max(1, c.uniqueMinters)).toFixed(1)}
-                          /buyer
+                          {c.uniqueMinters.toLocaleString()} wallets ·{" "}
+                          {(
+                            c.totalMints / Math.max(1, c.uniqueMinters)
+                          ).toFixed(1)}
+                          /wallet
                         </span>
                       )}
                       {c.apolloTransferablePct !== null && (
@@ -582,220 +704,246 @@ function RoundDetailPage() {
           </div>
         </section>
       ) : (
-      <section className="rounded-lg border border-zinc-800/90 bg-[#121215]">
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-zinc-800/90 px-4 py-4 sm:px-5">
-          <div className="space-y-0.5">
-            <h2 className="text-base font-semibold text-white">
-              Member Demand Ranking
-            </h2>
-            <p className="text-xs text-zinc-400">
-              {metric === "buyers"
-                ? "Ranked by distinct purchasing wallets (1.00× = round average)."
-                : "Ranked by total on-chain Objekts minted. Flags when one wallet minted ≥ 35%."}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setMetric("buyers")}
-                className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
-                  metric === "buyers"
-                    ? "bg-zinc-800 text-white"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                Unique Buyers
-              </button>
-              <button
-                type="button"
-                onClick={() => setMetric("mints")}
-                className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
-                  metric === "mints"
-                    ? "bg-zinc-800 text-white"
-                    : "text-zinc-400 hover:text-zinc-100"
-                }`}
-              >
-                Total Mints
-              </button>
+        <section className="rounded-lg border border-zinc-800/90 bg-[#121215]">
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-zinc-800/90 px-4 py-4 sm:px-5">
+            <div className="space-y-0.5">
+              <h2 className="text-base font-semibold text-white">
+                Member Demand Ranking
+              </h2>
+              <p className="text-xs text-zinc-400">
+                {metric === "buyers"
+                  ? "Ranked by estimated buyers (1.00× = round average)."
+                  : "Ranked by eligible mints. Flags when one wallet minted ≥ 35%."}
+              </p>
             </div>
 
-            <span className="font-mono text-xs text-zinc-500 tabular-nums">
-              Mean:{" "}
-              {metric === "buyers"
-                ? `${Math.round(sumUniqueBuyersAcrossMembers / Math.max(1, round.participatingMembers)).toLocaleString()} buyers`
-                : `${Math.round(round.totalMints / Math.max(1, round.participatingMembers)).toLocaleString()} mints`}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setMetric("buyers")}
+                  className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                    metric === "buyers"
+                      ? "bg-zinc-800 text-white"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  Unique Buyers
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMetric("mints")}
+                  className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                    metric === "mints"
+                      ? "bg-zinc-800 text-white"
+                      : "text-zinc-400 hover:text-zinc-100"
+                  }`}
+                >
+                  Eligible Mints
+                </button>
+              </div>
+
+              <span className="font-mono text-xs text-zinc-500 tabular-nums">
+                Mean:{" "}
+                {metric === "buyers"
+                  ? `${Math.round(sumUniqueBuyersAcrossMembers / Math.max(1, round.participatingMembers)).toLocaleString()} buyers`
+                  : `${Math.round(eligibleMints / Math.max(1, round.participatingMembers)).toLocaleString()} mints`}
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="divide-y divide-zinc-800/60">
-          {sortedLeaderboard.map((row) => {
-            const activeVal =
-              metric === "buyers" ? row.uniqueBuyers : row.mintCount;
-            const activeRank =
-              metric === "buyers" ? row.uniqueBuyersRank : row.rank;
-            const otherRank =
-              metric === "buyers" ? row.rank : row.uniqueBuyersRank;
-            const activeShare =
-              metric === "buyers" ? row.uniqueBuyersSharePct : row.sharePct;
-            const activeRel =
-              metric === "buyers"
-                ? row.uniqueBuyersRelativeIndex
-                : row.relativeIndex;
-            const pctWidth = Math.max(3, (activeVal / maxMetricValue) * 100);
-            const hasWhaleSkew =
-              row.topBuyerSharePct !== null &&
-              row.topBuyerSharePct >= 35 &&
-              row.mintCount >= 5;
-            const hasLargeRankGap = Math.abs(row.rank - row.uniqueBuyersRank) >= 2;
+          <div className="divide-y divide-zinc-800/60">
+            {sortedLeaderboard.map((row) => {
+              const activeVal =
+                metric === "buyers" ? row.uniqueBuyers : row.mintCount;
+              const activeRank =
+                metric === "buyers" ? row.uniqueBuyersRank : row.rank;
+              const otherRank =
+                metric === "buyers" ? row.rank : row.uniqueBuyersRank;
+              const activeShare =
+                metric === "buyers" ? row.uniqueBuyersSharePct : row.sharePct;
+              const activeRel =
+                metric === "buyers"
+                  ? row.uniqueBuyersRelativeIndex
+                  : row.relativeIndex;
+              const pctWidth = Math.max(3, (activeVal / maxMetricValue) * 100);
+              const hasWhaleSkew =
+                row.topBuyerSharePct !== null &&
+                row.topBuyerSharePct >= 35 &&
+                row.mintCount >= 5;
+              const hasLargeRankGap =
+                Math.abs(row.rank - row.uniqueBuyersRank) >= 2;
 
-            return (
-              <Link
-                key={row.memberId}
-                to="/members/$memberId"
-                params={{ memberId: row.memberId }}
-                className="group block px-4 py-3 transition-colors hover:bg-zinc-900/70 sm:px-5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="w-6 font-mono text-zinc-500 tabular-nums">
-                      {activeRank}
-                    </span>
-                    <span
-                      className="h-2.5 w-2.5 rounded-[2px]"
-                      style={{ backgroundColor: row.hexColor }}
+              return (
+                <Link
+                  key={row.memberId}
+                  to="/members/$memberId"
+                  params={{ memberId: row.memberId }}
+                  className="group block px-4 py-3 transition-colors hover:bg-zinc-900/70 sm:px-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="w-6 font-mono text-zinc-500 tabular-nums">
+                        {activeRank}
+                      </span>
+                      <span
+                        className="h-2.5 w-2.5 rounded-[2px]"
+                        style={{ backgroundColor: row.hexColor }}
+                      />
+                      <span className="text-sm font-medium text-zinc-100 group-hover:text-white">
+                        {row.memberName}
+                      </span>
+                      <span className="font-mono text-[11px] text-zinc-500">
+                        {row.memberCode}
+                      </span>
+
+                      {hasLargeRankGap && (
+                        <span
+                          title={
+                            metric === "buyers"
+                              ? `Ranked #${row.rank} by eligible mints vs #${row.uniqueBuyersRank} by unique buyers`
+                              : `Ranked #${row.uniqueBuyersRank} by unique buyers vs #${row.rank} by eligible mints`
+                          }
+                          className="font-mono text-[10px] text-zinc-500"
+                        >
+                          (
+                          {metric === "buyers"
+                            ? `mints #${otherRank}`
+                            : `buyers #${otherRank}`}
+                          )
+                        </span>
+                      )}
+
+                      {hasWhaleSkew && row.topBuyerSharePct !== null && (
+                        <span
+                          title={`Top single wallet minted ${row.topBuyerSharePct.toFixed(1)}% of ${row.memberName}'s copies (${row.mintCount} mints across ${row.uniqueBuyers} unique buyers)`}
+                          className="font-mono text-[10px] text-amber-400"
+                        >
+                          top wallet {row.topBuyerSharePct.toFixed(0)}%
+                        </span>
+                      )}
+
+                      {row.rankDeltaPrev !== null &&
+                        row.rankDeltaPrev !== 0 && (
+                          <span
+                            className={`font-mono text-[11px] ${
+                              row.rankDeltaPrev > 0
+                                ? "text-emerald-400"
+                                : "text-rose-400"
+                            }`}
+                          >
+                            {row.rankDeltaPrev > 0
+                              ? `+${row.rankDeltaPrev}`
+                              : row.rankDeltaPrev}
+                          </span>
+                        )}
+
+                      {row.isAnomaly && (
+                        <span
+                          title={row.anomalyReason ?? undefined}
+                          className={`font-mono text-[10px] uppercase ${
+                            row.anomalyDirection === "surge"
+                              ? "text-emerald-400"
+                              : "text-rose-400"
+                          }`}
+                        >
+                          {row.anomalyDirection}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 sm:gap-4 font-mono tabular-nums">
+                      <span className="text-zinc-100 font-semibold">
+                        {metric === "buyers"
+                          ? `${row.uniqueBuyers.toLocaleString()} buyers`
+                          : `${row.mintCount.toLocaleString()} mints`}
+                      </span>
+                      <span
+                        className="hidden sm:inline text-xs text-zinc-500"
+                        title={`Average ${row.mintsPerBuyer.toFixed(2)} Objekts minted per unique buyer`}
+                      >
+                        {metric === "buyers"
+                          ? `${row.mintCount.toLocaleString()} mints · ${row.mintsPerBuyer.toFixed(1)}/buyer`
+                          : `${row.uniqueBuyers.toLocaleString()} buyers · ${row.mintsPerBuyer.toFixed(1)}/buyer`}
+                      </span>
+                      {row.apollo && row.apollo.totalCopies > 0 && (
+                        <span
+                          title={`Apollo all-time supply: ${row.apollo.totalCopies.toLocaleString()} total, ${row.apollo.transferableCopies.toLocaleString()} tradeable (${row.apollo.transferablePct.toFixed(1)}%)${row.apollo.medianPriceUsd ? ` · Median of card medians ${row.apollo.medianPriceUsd.toFixed(2)} · ${row.apollo.pricedCards}/${row.apollo.totalCards} cards · oldest price ${row.apollo.oldestPriceAt ?? 'unknown'} · oldest fetch ${row.apollo.oldestFetchAt ?? 'unknown'}` : ""}`}
+                          className="hidden md:inline text-[11px] text-zinc-400"
+                        >
+                          {row.apollo.transferablePct.toFixed(0)}% tradeable
+                          {row.apollo.medianPriceUsd
+                            ? ` · ${row.apollo.medianPriceUsd.toFixed(2)} (${row.apollo.pricedCards}/${row.apollo.totalCards})`
+                            : ""}
+                        </span>
+                      )}
+                      <span className="w-12 text-right text-zinc-500">
+                        {activeShare.toFixed(1)}%
+                      </span>
+                      <span
+                        className={`w-12 text-right font-semibold ${
+                          activeRel >= 1.15
+                            ? "text-emerald-400"
+                            : activeRel <= 0.85
+                              ? "text-rose-400"
+                              : "text-zinc-200"
+                        }`}
+                      >
+                        {activeRel.toFixed(2)}×
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 ml-8 h-1.5 overflow-hidden rounded-[2px] bg-zinc-800/90">
+                    <div
+                      className="h-full transition-all"
+                      style={{
+                        width: `${pctWidth}%`,
+                        backgroundColor: row.hexColor,
+                      }}
                     />
-                    <span className="text-sm font-medium text-zinc-100 group-hover:text-white">
-                      {row.memberName}
-                    </span>
-                    <span className="font-mono text-[11px] text-zinc-500">
-                      {row.memberCode}
-                    </span>
-
-                    {hasLargeRankGap && (
-                      <span
-                        title={
-                          metric === "buyers"
-                            ? `Ranked #${row.rank} by total mints vs #${row.uniqueBuyersRank} by unique buyers`
-                            : `Ranked #${row.uniqueBuyersRank} by unique buyers vs #${row.rank} by total mints`
-                        }
-                        className="font-mono text-[10px] text-zinc-500"
-                      >
-                        ({metric === "buyers" ? `mints #${otherRank}` : `buyers #${otherRank}`})
-                      </span>
-                    )}
-
-                    {hasWhaleSkew && row.topBuyerSharePct !== null && (
-                      <span
-                        title={`Top single wallet minted ${row.topBuyerSharePct.toFixed(1)}% of ${row.memberName}'s copies (${row.mintCount} mints across ${row.uniqueBuyers} unique buyers)`}
-                        className="font-mono text-[10px] text-amber-400"
-                      >
-                        top wallet {row.topBuyerSharePct.toFixed(0)}%
-                      </span>
-                    )}
-
-                    {row.rankDeltaPrev !== null && row.rankDeltaPrev !== 0 && (
-                      <span
-                        className={`font-mono text-[11px] ${
-                          row.rankDeltaPrev > 0
-                            ? "text-emerald-400"
-                            : "text-rose-400"
-                        }`}
-                      >
-                        {row.rankDeltaPrev > 0
-                          ? `+${row.rankDeltaPrev}`
-                          : row.rankDeltaPrev}
-                      </span>
-                    )}
-
-                    {row.isAnomaly && (
-                      <span
-                        title={row.anomalyReason ?? undefined}
-                        className={`font-mono text-[10px] uppercase ${
-                          row.anomalyDirection === "surge"
-                            ? "text-emerald-400"
-                            : "text-rose-400"
-                        }`}
-                      >
-                        {row.anomalyDirection}
-                      </span>
-                    )}
                   </div>
-
-                  <div className="flex items-center gap-3 sm:gap-4 font-mono tabular-nums">
-                    <span className="text-zinc-100 font-semibold">
-                      {metric === "buyers"
-                        ? `${row.uniqueBuyers.toLocaleString()} buyers`
-                        : `${row.mintCount.toLocaleString()} mints`}
-                    </span>
-                    <span
-                      className="hidden sm:inline text-xs text-zinc-500"
-                      title={`Average ${row.mintsPerBuyer.toFixed(2)} Objekts minted per unique buyer`}
-                    >
-                      {metric === "buyers"
-                        ? `${row.mintCount.toLocaleString()} mints · ${row.mintsPerBuyer.toFixed(1)}/buyer`
-                        : `${row.uniqueBuyers.toLocaleString()} buyers · ${row.mintsPerBuyer.toFixed(1)}/buyer`}
-                    </span>
-                    {row.apollo && row.apollo.totalCopies > 0 && (
-                      <span
-                        title={`Apollo all-time supply: ${row.apollo.totalCopies.toLocaleString()} total, ${row.apollo.transferableCopies.toLocaleString()} tradeable (${row.apollo.transferablePct.toFixed(1)}%)${row.apollo.medianPriceUsd ? ` · Median listing $${row.apollo.medianPriceUsd.toFixed(2)}` : ""}`}
-                        className="hidden md:inline text-[11px] text-zinc-400"
-                      >
-                        {row.apollo.transferablePct.toFixed(0)}% tradeable
-                        {row.apollo.medianPriceUsd
-                          ? ` · $${row.apollo.medianPriceUsd.toFixed(2)}`
-                          : ""}
-                      </span>
-                    )}
-                    <span className="w-12 text-right text-zinc-500">
-                      {activeShare.toFixed(1)}%
-                    </span>
-                    <span
-                      className={`w-12 text-right font-semibold ${
-                        activeRel >= 1.15
-                          ? "text-emerald-400"
-                          : activeRel <= 0.85
-                            ? "text-rose-400"
-                            : "text-zinc-200"
-                      }`}
-                    >
-                      {activeRel.toFixed(2)}×
-                    </span>
-                  </div>
-                </div>
-
-                <div className="mt-2 ml-8 h-1.5 overflow-hidden rounded-[2px] bg-zinc-800/90">
-                  <div
-                    className="h-full transition-all"
-                    style={{
-                      width: `${pctWidth}%`,
-                      backgroundColor: row.hexColor,
-                    }}
-                  />
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </section>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* Daily Velocity & Concurrent Events */}
       <div className="grid gap-6 lg:grid-cols-2">
-        {dailyCurve.length > 0 && (
+        {(dailyCurve.length > 0 || !dailyComplete) && (
           <section className="rounded-lg border border-zinc-800/90 bg-[#121215]">
             <div className="border-b border-zinc-800/90 px-4 py-3.5 sm:px-5">
               <h2 className="text-sm font-semibold text-white">
-                Daily Mint Activity (UTC)
+                {useMonths ? "Monthly" : "Daily"} mint activity · UTC
               </h2>
+              {dailyCurve.length > 62 && (
+                <button
+                  type="button"
+                  className="mt-1 min-h-9 text-xs text-[var(--accent)] hover:underline"
+                  onClick={() => setFullDaily((v) => !v)}
+                >
+                  {useMonths
+                    ? "Show all " + dailyCurve.length + " active days"
+                    : "Summarize by month"}
+                </button>
+              )}
+              {!dailyComplete && (
+                <p className="mt-1 text-xs text-amber-300">
+                  Daily records are incomplete or overlap. The chart shows{" "}
+                  {chartedMints.toLocaleString()} mints against a release total
+                  of {round.totalMints.toLocaleString()}.
+                </p>
+              )}
             </div>
             <div className="p-4 sm:p-5 space-y-2">
-              {dailyCurve.map((d) => {
-                const maxDay = Math.max(1, ...dailyCurve.map((x) => x.mintCount));
+              {activity.map((d) => {
                 return (
-                  <div key={d.mintDate} className="flex items-center gap-3 text-xs">
+                  <div
+                    key={d.mintDate}
+                    className="flex items-center gap-3 text-xs"
+                  >
                     <span className="w-24 font-mono text-zinc-400 tabular-nums">
                       {d.mintDate}
                     </span>
@@ -826,7 +974,7 @@ function RoundDetailPage() {
           {correlatedEvents.length === 0 ? (
             <p className="p-4 text-xs text-zinc-500 sm:p-5">
               No curated milestones recorded within 14 days before or 7 days
-              after this sale window.
+              after the first indexed mint.
             </p>
           ) : (
             <div className="divide-y divide-zinc-800/60">
@@ -842,9 +990,16 @@ function RoundDetailPage() {
                           : `${c.dayOffset}d before`}
                     </span>
                   </div>
-                  <p className="text-sm font-medium text-zinc-100">
-                    {c.event.title}
-                  </p>
+                  <Link
+                    to="/events"
+                    search={
+                      round.artistId === "artms" ? { artist: "artms" } : {}
+                    }
+                    hash={c.event.id}
+                    className="text-sm font-medium text-zinc-100 hover:underline"
+                  >
+                    {c.event.title} ↗
+                  </Link>
                   <p className="text-xs text-zinc-400">{c.event.summary}</p>
                 </div>
               ))}
@@ -1050,7 +1205,7 @@ function RoundDetailPage() {
                     )}
                     target="_blank"
                     rel="noreferrer"
-                    title={`${c.collectionId} · ${c.totalMints.toLocaleString()} on-chain sales${c.apolloTransferablePct !== null ? ` · ${c.apolloTransferablePct.toFixed(1)}% tradeable` : ""} · ${priceTitle}`}
+                    title={`${c.collectionId} · ${c.totalMints.toLocaleString()} on-chain mints${c.apolloTransferablePct !== null ? ` · ${c.apolloTransferablePct.toFixed(1)}% tradeable` : ""} · ${priceTitle}`}
                     className="group overflow-hidden rounded-lg border border-zinc-800/90 bg-[#121215] transition-colors hover:border-zinc-500"
                   >
                     <img

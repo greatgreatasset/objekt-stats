@@ -1,10 +1,11 @@
+import { leaseFence } from "./live-lease";
+import { gravityRollups } from "./gravity-rollups";
 import { eq } from "drizzle-orm";
 import {
   gravities,
   gravityPollCandidates,
   gravityPolls,
   members,
-  syncState,
   type AppDatabase,
 } from "@objekt-stats/db";
 import {
@@ -35,6 +36,8 @@ const METADATA_IDLE_TTL_MS = 30 * 60_000; // 30 min when no active gravity
 const METADATA_ACTIVE_TTL_MS = 5 * 60_000; // 5 min during active/counting gravity
 
 interface RpcLog {
+  address?: string;
+  removed?: boolean;
   blockNumber: string;
   transactionHash: string;
   logIndex: string;
@@ -94,6 +97,7 @@ async function upsertApolloGravityMetadataToD1(
   detail: ParsedApolloGravityDetail,
   memberRefs: readonly GravityMemberRef[],
   nowIso: string,
+  owner: string,
 ): Promise<void> {
   const stmts: D1PreparedStatement[] = [];
   const tokenId = getComoTokenId(detail.artistId);
@@ -153,7 +157,7 @@ async function upsertApolloGravityMetadataToD1(
              start_at = excluded.start_at,
              end_at = excluded.end_at,
              reveal_at = COALESCE(excluded.reveal_at, gravity_polls.reveal_at),
-             finalized = MAX(gravity_polls.finalized, excluded.finalized),
+             finalized = CASE WHEN excluded.chain='base' THEN 0 ELSE gravity_polls.finalized END,
              official_total_como = COALESCE(excluded.official_total_como, gravity_polls.official_total_como),
              updated_at = excluded.updated_at`,
         )
@@ -171,14 +175,25 @@ async function upsertApolloGravityMetadataToD1(
           p.startAt,
           p.endAt,
           p.revealAt,
-          p.finalized ? 1 : 0,
+          0,
           p.officialTotalComo,
           nowIso,
         ),
     );
 
+    if (detail.chain === "base")
+      stmts.push(
+        rawD1
+          .prepare(
+            "UPDATE gravity_coverage SET dirty=1,state='pending' WHERE poll_id=?",
+          )
+          .bind(p.cosmoPollId),
+      );
+
     const officialByNorm = new Map(
-      p.officialResults.map((r) => [r.choiceName.trim().toLowerCase(), r] as const),
+      p.officialResults.map(
+        (r) => [r.choiceName.trim().toLowerCase(), r] as const,
+      ),
     );
 
     for (const c of p.choices) {
@@ -234,15 +249,14 @@ async function upsertApolloGravityMetadataToD1(
     );
   }
 
-  for (let i = 0; i < stmts.length; i += 60) {
-    await rawD1.batch(stmts.slice(i, i + 60));
-  }
+  await rawD1.batch([leaseFence(rawD1, owner), ...stmts]);
 }
 
 async function refreshRecentGravityMetadataIfStale(
   db: AppDatabase,
   rawD1: D1Database,
   memberRefs: readonly GravityMemberRef[],
+  owner: string,
 ): Promise<number> {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -266,7 +280,9 @@ async function refreshRecentGravityMetadataIfStale(
     }
   }
 
-  const ttlMs = hasActiveOrRecent ? METADATA_ACTIVE_TTL_MS : METADATA_IDLE_TTL_MS;
+  const ttlMs = hasActiveOrRecent
+    ? METADATA_ACTIVE_TTL_MS
+    : METADATA_IDLE_TTL_MS;
   if (recentRows.length > 0 && nowMs - latestFetchedMs < ttlMs) {
     return 0;
   }
@@ -281,9 +297,17 @@ async function refreshRecentGravityMetadataIfStale(
 
   const knownIds = new Set(recentRows.map((r) => r.cosmoId));
   // Sync brand-new gravities OR currently active/recently-ended gravities (cap at 4 per cron tick!)
+  const pending = await rawD1
+    .prepare(
+      `SELECT DISTINCT p.gravity_id FROM gravity_coverage c
+    JOIN gravity_polls p ON c.poll_id=p.cosmo_poll_id WHERE c.state != 'complete'`,
+    )
+    .all<{ gravity_id: number }>();
+  const retry = new Set(pending.results.map((r) => r.gravity_id));
   const targets = items
     .filter(
       (item) =>
+        retry.has(item.cosmoId) ||
         !knownIds.has(item.cosmoId) ||
         Date.parse(item.endAt) >= nowMs - 12 * 3600_000,
     )
@@ -300,9 +324,18 @@ async function refreshRecentGravityMetadataIfStale(
       },
     ).catch(() => null);
     if (!dRes?.ok) continue;
-    const detail = parseApolloGravityDetailHtml(await dRes.text(), item.cosmoId);
+    const detail = parseApolloGravityDetailHtml(
+      await dRes.text(),
+      item.cosmoId,
+    );
     if (!detail) continue;
-    await upsertApolloGravityMetadataToD1(rawD1, detail, memberRefs, nowIso);
+    await upsertApolloGravityMetadataToD1(
+      rawD1,
+      detail,
+      memberRefs,
+      nowIso,
+      owner,
+    );
     updated++;
   }
 
@@ -314,6 +347,7 @@ async function recomputeLivePollInD1(
   rawD1: D1Database,
   cosmoPollId: number,
   finalizedBlock: number | null,
+  owner: string,
 ): Promise<boolean> {
   const pollRow = (
     await db
@@ -322,16 +356,16 @@ async function recomputeLivePollInD1(
       .where(eq(gravityPolls.cosmoPollId, cosmoPollId))
       .limit(1)
   )[0];
-  if (!pollRow) return false;
+  if (!pollRow || pollRow.chain !== "base") return false;
 
   const liveVoteRows = await rawD1
     .prepare(
       `SELECT tx_hash, log_index, block_number, voted_at, voter, como_amount, candidate_id
        FROM gravity_live_votes
-       WHERE cosmo_poll_id = ?
+       WHERE cosmo_poll_id = ? AND chain='base' AND como_token_id=?
        ORDER BY block_number ASC, log_index ASC`,
     )
-    .bind(cosmoPollId)
+    .bind(cosmoPollId, pollRow.comoTokenId)
     .all<{
       tx_hash: string;
       log_index: number;
@@ -342,15 +376,17 @@ async function recomputeLivePollInD1(
       candidate_id: number | null;
     }>();
 
-  const votes: RawGravityVoteInput[] = (liveVoteRows.results ?? []).map((v) => ({
-    txHash: v.tx_hash,
-    logIndex: v.log_index,
-    blockNumber: v.block_number,
-    votedAt: v.voted_at,
-    voter: v.voter,
-    comoAmount: v.como_amount,
-    candidateId: v.candidate_id,
-  }));
+  const votes: RawGravityVoteInput[] = (liveVoteRows.results ?? []).map(
+    (v) => ({
+      txHash: v.tx_hash,
+      logIndex: v.log_index,
+      blockNumber: v.block_number,
+      votedAt: v.voted_at,
+      voter: v.voter,
+      comoAmount: v.como_amount,
+      candidateId: null,
+    }),
+  );
   if (votes.length === 0) return false;
 
   const candRows = await db
@@ -370,6 +406,34 @@ async function recomputeLivePollInD1(
     officialRank: c.officialRank,
   }));
 
+  if (!candRows.length) return false;
+  const candidates = new Set(candRows.map((c) => c.candidateId));
+  const reveals = await rawD1
+    .prepare("SELECT decoded,token_id FROM gravity_reveals WHERE poll_id=?")
+    .bind(cosmoPollId)
+    .all<{ decoded: string | null; token_id: number }>();
+  let pending = false;
+  for (const row of reveals.results) {
+    if (!row.decoded) {
+      pending = true;
+      continue;
+    }
+    const { offset, candidateIds } = JSON.parse(row.decoded) as {
+      offset: number;
+      candidateIds: number[];
+    };
+    if (
+      row.token_id !== pollRow.comoTokenId ||
+      offset + candidateIds.length > votes.length
+    )
+      return false;
+    for (const [i, id] of candidateIds.entries()) {
+      const vote = votes[offset + i]!;
+      if (vote.candidateId !== null || !candidates.has(id)) return false;
+      vote.candidateId = id;
+    }
+  }
+
   // Fetch cached nicknames for the top voters in this poll
   const nickRes = await rawD1
     .prepare("SELECT wallet, nickname FROM gravity_wallet_nicknames")
@@ -387,14 +451,32 @@ async function recomputeLivePollInD1(
     nicknames,
   });
 
+  const state = pending
+    ? "missing reveal"
+    : !finalizedBlock
+      ? "awaiting finalization"
+      : stats.totalVotes !== stats.revealedVotes ||
+          stats.totalComo !== stats.revealedComo
+        ? "partial reveals"
+        : !pollRow.officialTotalComo
+          ? "missing official total"
+          : pollRow.officialTotalComo !== stats.totalComo ||
+              stats.candidates.some(
+                (c) =>
+                  c.officialComoUsed != null &&
+                  c.officialComoUsed !== c.comoAmount,
+              )
+            ? "total mismatch"
+            : "complete";
+  const complete = state === "complete";
   const nowIso = new Date().toISOString();
-  const stmts: D1PreparedStatement[] = [];
+  const stmts: D1PreparedStatement[] = [leaseFence(rawD1, owner)];
 
   stmts.push(
     rawD1
       .prepare(
         `UPDATE gravity_polls SET
-           finalized = CASE WHEN ? IS NOT NULL THEN 1 ELSE finalized END,
+           finalized = ?,
            total_como = ?, revealed_como = ?, total_votes = ?, revealed_votes = ?, unique_voters = ?,
            avg_como_per_voter = ?, median_como_per_voter = ?, max_single_vote_como = ?, max_wallet_como = ?,
            top1_voter_share_pct = ?, top10_voter_share_pct = ?, top25_voter_share_pct = ?,
@@ -410,7 +492,7 @@ async function recomputeLivePollInD1(
          WHERE cosmo_poll_id = ?`,
       )
       .bind(
-        finalizedBlock,
+        complete ? 1 : 0,
         stats.totalComo,
         stats.revealedComo,
         stats.totalVotes,
@@ -431,12 +513,12 @@ async function recomputeLivePollInD1(
         stats.lastHourComo,
         stats.lastHourComoPct,
         stats.lastHourWindowMinutes,
-        stats.comoWinnerCandidateId,
-        stats.voterWinnerCandidateId,
-        stats.flippedByWhales ? 1 : 0,
+        complete ? stats.comoWinnerCandidateId : null,
+        complete ? stats.voterWinnerCandidateId : null,
+        complete && stats.flippedByWhales ? 1 : 0,
         stats.winningMarginComo,
         stats.winningMarginPct,
-        stats.decisiveTopVoters,
+        complete ? stats.decisiveTopVoters : null,
         stats.firstVoteBlock,
         stats.lastVoteBlock,
         finalizedBlock,
@@ -486,9 +568,15 @@ async function recomputeLivePollInD1(
   }
 
   stmts.push(
-    rawD1.prepare("DELETE FROM gravity_poll_timeline WHERE cosmo_poll_id = ?").bind(cosmoPollId),
-    rawD1.prepare("DELETE FROM gravity_poll_top_voters WHERE cosmo_poll_id = ?").bind(cosmoPollId),
-    rawD1.prepare("DELETE FROM gravity_poll_top_votes WHERE cosmo_poll_id = ?").bind(cosmoPollId),
+    rawD1
+      .prepare("DELETE FROM gravity_poll_timeline WHERE cosmo_poll_id = ?")
+      .bind(cosmoPollId),
+    rawD1
+      .prepare("DELETE FROM gravity_poll_top_voters WHERE cosmo_poll_id = ?")
+      .bind(cosmoPollId),
+    rawD1
+      .prepare("DELETE FROM gravity_poll_top_votes WHERE cosmo_poll_id = ?")
+      .bind(cosmoPollId),
   );
 
   for (const b of stats.timeline) {
@@ -557,27 +645,36 @@ async function recomputeLivePollInD1(
     );
   }
 
-  for (const wt of stats.walletTotals) {
+  stmts.push(
+    rawD1
+      .prepare("DELETE FROM gravity_wallet_poll_totals WHERE cosmo_poll_id=?")
+      .bind(cosmoPollId),
+  );
+  for (let i = 0; i < stats.walletTotals.length; i += 100) {
+    const rows = stats.walletTotals
+      .slice(i, i + 100)
+      .map((w) => [
+        w.wallet,
+        w.totalComo,
+        w.voteCount,
+        w.primaryCandidateId,
+        JSON.stringify(w.candidates),
+        complete ? w.votedForWinner : null,
+        w.firstVoteAt,
+        w.lastVoteAt,
+      ]);
     stmts.push(
       rawD1
         .prepare(
-          `INSERT OR REPLACE INTO gravity_wallet_poll_totals
-             (wallet, cosmo_poll_id, gravity_id, artist_id, chain, total_como, vote_count, primary_candidate_id, candidates_json, voted_for_winner, first_vote_at, last_vote_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO gravity_wallet_poll_totals
+      (wallet,cosmo_poll_id,gravity_id,artist_id,chain,total_como,vote_count,primary_candidate_id,candidates_json,voted_for_winner,first_vote_at,last_vote_at)
+      SELECT value->>0,?,?,?,'base',value->>1,value->>2,value->>3,value->>4,value->>5,value->>6,value->>7 FROM json_each(?)`,
         )
         .bind(
-          wt.wallet,
           cosmoPollId,
           pollRow.gravityId,
           pollRow.artistId,
-          pollRow.chain || "base",
-          wt.totalComo,
-          wt.voteCount,
-          wt.primaryCandidateId,
-          JSON.stringify(wt.candidates),
-          wt.votedForWinner,
-          wt.firstVoteAt,
-          wt.lastVoteAt,
+          JSON.stringify(rows),
         ),
     );
   }
@@ -606,10 +703,13 @@ async function recomputeLivePollInD1(
       ),
   );
 
-  for (let i = 0; i < stmts.length; i += 70) {
-    await rawD1.batch(stmts.slice(i, i + 70));
-  }
-
+  stmts.push(
+    rawD1
+      .prepare("UPDATE gravity_coverage SET state=?,dirty=0,last_attempt=0 WHERE poll_id=?")
+      .bind(state, cosmoPollId),
+    ...gravityRollups(rawD1, pollRow.artistId, nowIso),
+  );
+  await rawD1.batch(stmts);
   return true;
 }
 
@@ -617,7 +717,7 @@ const BASE_GRAVITY_START_BLOCK = 67_373_256;
 
 /**
  * Lightweight 1-minute live Gravity sync invoked at the tail of `runEdgeLiveSync`.
- * Uses 1 RPC call when idle and streams live `Voted` / `Revealed` / `Finalized`
+ * Stores raw `Voted` / `Revealed` / `Finalized`
  * Base Gravity events into D1 during active Gravities.
  */
 export async function runLiveGravitySync(
@@ -625,6 +725,7 @@ export async function runLiveGravitySync(
   rawD1: D1Database,
   baseRpcUrls: string | readonly string[],
   headBlock: number,
+  owner: string,
 ): Promise<LiveGravitySyncSummary> {
   const allMembers = await db.select().from(members);
   const memberRefs: GravityMemberRef[] = allMembers.map((m) => ({
@@ -639,209 +740,244 @@ export async function runLiveGravitySync(
     db,
     rawD1,
     memberRefs,
+    owner,
   ).catch(() => 0);
 
-  const cursorRow = (
-    await db
-      .select()
-      .from(syncState)
-      .where(eq(syncState.chain, "base_gravity"))
-      .limit(1)
-  )[0];
-
-  const fromBlock =
-    cursorRow && cursorRow.lastIndexedBlock > 0
-      ? cursorRow.lastIndexedBlock + 1
-      : Math.max(BASE_GRAVITY_START_BLOCK, headBlock - 15_000);
+  // The previous cursor skipped reveal bodies. Start this ledger at the
+  // migration boundary, regardless of a legacy cursor or a sparse tip.
+  const last = await rawD1
+    .prepare(
+      "SELECT last_indexed_block FROM sync_state WHERE chain='base_gravity_capture'",
+    )
+    .first<number>("last_indexed_block");
+  const fromBlock = (last ?? BASE_GRAVITY_START_BLOCK - 1) + 1;
   const toBlock = Math.min(headBlock, fromBlock + 14_999);
-
-  if (fromBlock > toBlock) {
-    return {
-      metadataRefreshed,
-      votesAdded: 0,
-      revealsDecoded: 0,
-      pollsRecomputed: 0,
-      fromBlock,
-      toBlock,
-    };
-  }
-
-  const logs = await rpcCall<RpcLog[]>(baseRpcUrls, "eth_getLogs", [
-    {
-      address: GRAVITY_CONTRACTS.BASE_GRAVITY,
-      fromBlock: "0x" + fromBlock.toString(16),
-      toBlock: "0x" + toBlock.toString(16),
-    },
-  ]);
-
   const nowIso = new Date().toISOString();
-  const dirtyPolls = new Map<number, number | null>(); // cosmoPollId -> finalizedBlock | null
-  let votesAdded = 0;
-  let revealsDecoded = 0;
-
-  if (logs.length > 0) {
-    const voteStmts: D1PreparedStatement[] = [];
-    const revealTxHashes = new Set<string>();
-
-    for (const l of logs) {
-      const t0 = l.topics[0]?.toLowerCase();
-      if (!t0) continue;
-
-      if (t0 === GRAVITY_TOPICS.ABSTRACT_VOTED) {
-        const dec = decodeAbstractVotedLog(l);
-        if (!dec || !getArtistIdFromComoTokenId(dec.tokenId)) continue;
-        const bn = Number(BigInt(l.blockNumber));
-        const votedAt = l.blockTimestamp
-          ? new Date(Number(BigInt(l.blockTimestamp)) * 1000).toISOString()
-          : nowIso;
-        voteStmts.push(
+  let votesAdded = 0,
+    revealsDecoded = 0,
+    pollsRecomputed = 0;
+  const batch = (writes: D1PreparedStatement[]) =>
+    rawD1.batch([leaseFence(rawD1, owner), ...writes]);
+  if (fromBlock <= toBlock) {
+    const logs = await rpcCall<RpcLog[]>(baseRpcUrls, "eth_getLogs", [
+      {
+        address: GRAVITY_CONTRACTS.BASE_GRAVITY,
+        topics: [],
+        fromBlock: "0x" + fromBlock.toString(16),
+        toBlock: "0x" + toBlock.toString(16),
+      },
+    ]);
+    if (!Array.isArray(logs)) throw Error("Missing Gravity range");
+    const times = new Map<number, string>();
+    const timeAt = async (block: number) => {
+      if (!times.has(block)) {
+        const h = await rpcCall<{ number: string; timestamp: string }>(
+          baseRpcUrls,
+          "eth_getBlockByNumber",
+          ["0x" + block.toString(16), false],
+        );
+        if (Number(h?.number) !== block || !Number(h.timestamp))
+          throw Error("Missing Gravity block");
+        times.set(block, new Date(Number(h.timestamp) * 1000).toISOString());
+      }
+      return times.get(block)!;
+    };
+    const writes: D1PreparedStatement[] = [];
+    const dirty = new Map<number, number | null>();
+    const votes: (number | string)[][] = [];
+    const seen = new Set<string>();
+    for (const log of logs) {
+      const block = Number(log.blockNumber),
+        idx = Number(log.logIndex),
+        hash = log.transactionHash.toLowerCase();
+      const event = log.topics[0]?.toLowerCase();
+      if (
+        !event ||
+        log.removed ||
+        (log.address &&
+          log.address.toLowerCase() !== GRAVITY_CONTRACTS.BASE_GRAVITY) ||
+        !Number.isSafeInteger(block) ||
+        block < fromBlock ||
+        block > toBlock ||
+        !Number.isSafeInteger(idx) ||
+        !/^0x[0-9a-f]{64}$/.test(hash) ||
+        seen.has(hash + ":" + idx)
+      )
+        throw Error("Invalid Gravity log");
+      seen.add(hash + ":" + idx);
+      if (
+        event !== GRAVITY_TOPICS.ABSTRACT_VOTED &&
+        event !== GRAVITY_TOPICS.ABSTRACT_REVEALED &&
+        event !== GRAVITY_TOPICS.ABSTRACT_FINALIZED
+      )
+        continue;
+      const token = Number(log.topics[1]),
+        id = Number(log.topics[2]);
+      if (!Number.isSafeInteger(token) || !Number.isSafeInteger(id))
+        throw Error("Invalid Gravity topics");
+      if (!getArtistIdFromComoTokenId(token)) continue;
+      if (!dirty.has(id)) dirty.set(id, null);
+      if (event === GRAVITY_TOPICS.ABSTRACT_VOTED) {
+        const v = decodeAbstractVotedLog(log);
+        if (!v) throw Error("Invalid Gravity vote");
+        const at = log.blockTimestamp
+          ? new Date(Number(log.blockTimestamp) * 1000).toISOString()
+          : await timeAt(block);
+        votes.push([hash, idx, token, id, block, at, v.voter, v.comoAmount]);
+      } else if (event === GRAVITY_TOPICS.ABSTRACT_REVEALED) {
+        writes.push(
           rawD1
             .prepare(
-              `INSERT OR IGNORE INTO gravity_live_votes
-                 (tx_hash, log_index, chain, como_token_id, on_chain_poll_id, cosmo_poll_id, block_number, voted_at, voter, como_amount, candidate_id)
-               VALUES (?, ?, 'base', ?, ?, ?, ?, ?, ?, ?, NULL)`,
+              `INSERT OR IGNORE INTO gravity_reveals(tx_hash,poll_id,token_id,block_number)
+          VALUES(?,?,?,?)`,
             )
-            .bind(
-              l.transactionHash.toLowerCase(),
-              Number(BigInt(l.logIndex)),
-              dec.tokenId,
-              dec.pollId,
-              dec.pollId, // Base & Abstract on-chain pollId === cosmoPollId
-              bn,
-              votedAt,
-              dec.voter,
-              dec.comoAmount,
-            ),
+            .bind(hash, id, token, block),
         );
-        if (!dirtyPolls.has(dec.pollId)) dirtyPolls.set(dec.pollId, null);
-        votesAdded++;
-      } else if (t0 === GRAVITY_TOPICS.ABSTRACT_REVEALED) {
-        if (l.topics.length < 3) continue;
-        const tokenId = Number(BigInt(l.topics[1]!));
-        if (!getArtistIdFromComoTokenId(tokenId)) continue;
-        revealTxHashes.add(l.transactionHash.toLowerCase());
-      } else if (t0 === GRAVITY_TOPICS.ABSTRACT_FINALIZED) {
-        if (l.topics.length < 3) continue;
-        const tokenId = Number(BigInt(l.topics[1]!));
-        if (!getArtistIdFromComoTokenId(tokenId)) continue;
-        const pollId = Number(BigInt(l.topics[2]!));
-        dirtyPolls.set(pollId, Number(BigInt(l.blockNumber)));
-      }
+      } else dirty.set(id, block);
     }
-
-    for (let i = 0; i < voteStmts.length; i += 70) {
-      await rawD1.batch(voteStmts.slice(i, i + 70));
-    }
-
-    // Decode incoming reveal transactions (cap at 15 tx calls per 1-min tick)
-    const txList = Array.from(revealTxHashes).slice(0, 15);
-    const revealsByPoll = new Map<
-      number,
-      Array<{ offset: number; candidateIds: number[] }>
-    >();
-
-    for (const txHash of txList) {
-      const tx = await rpcCall<{ input?: string } | null>(
-        baseRpcUrls,
-        "eth_getTransactionByHash",
-        [txHash],
-      ).catch(() => null);
-      if (!tx?.input) continue;
-      const rev = decodeAbstractRevealCalldata(tx.input);
-      if (!rev || !getArtistIdFromComoTokenId(rev.tokenId)) continue;
-      const arr = revealsByPoll.get(rev.pollId) ?? [];
-      arr.push({ offset: rev.offset, candidateIds: rev.candidateIds });
-      revealsByPoll.set(rev.pollId, arr);
-      if (!dirtyPolls.has(rev.pollId)) dirtyPolls.set(rev.pollId, null);
-      revealsDecoded += rev.candidateIds.length;
-    }
-
-    for (const [pollId, batches] of revealsByPoll.entries()) {
-      const orderedVotes = await rawD1
-        .prepare(
-          `SELECT tx_hash, log_index
-           FROM gravity_live_votes
-           WHERE cosmo_poll_id = ?
-           ORDER BY block_number ASC, log_index ASC`,
-        )
-        .bind(pollId)
-        .all<{ tx_hash: string; log_index: number }>();
-      const list = orderedVotes.results ?? [];
-      const updStmts: D1PreparedStatement[] = [];
-      for (const batch of batches) {
-        for (let i = 0; i < batch.candidateIds.length; i++) {
-          const row = list[batch.offset + i];
-          if (!row) continue;
-          updStmts.push(
-            rawD1
-              .prepare(
-                `UPDATE gravity_live_votes SET candidate_id = ?
-                 WHERE tx_hash = ? AND log_index = ?`,
-              )
-              .bind(batch.candidateIds[i]!, row.tx_hash, row.log_index),
-          );
-        }
-      }
-      for (let i = 0; i < updStmts.length; i += 70) {
-        await rawD1.batch(updStmts.slice(i, i + 70));
-      }
-    }
-  }
-
-  let pollsRecomputed = 0;
-  for (const [pollId, finBlock] of dirtyPolls.entries()) {
-    const ok = await recomputeLivePollInD1(db, rawD1, pollId, finBlock).catch(
-      () => false,
-    );
-    if (ok) pollsRecomputed++;
-  }
-
-  // Advance `base_gravity` cursor & prune old finalized live vote buffer rows (>48h old)
-  const pruneCutoffIso = new Date(Date.now() - 48 * 3600_000).toISOString();
-  const tailStmts: D1PreparedStatement[] = [
-    rawD1
-      .prepare(
-        `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at)
-         VALUES ('base_gravity', ?, ?, ?, ?)
-         ON CONFLICT(chain) DO UPDATE SET
-           last_indexed_block = excluded.last_indexed_block,
-           last_indexed_timestamp = excluded.last_indexed_timestamp,
-           total_tokens_indexed = sync_state.total_tokens_indexed + excluded.total_tokens_indexed,
-           updated_at = excluded.updated_at`,
-      )
-      .bind(toBlock, nowIso, votesAdded, nowIso),
-    rawD1
-      .prepare(
-        `DELETE FROM gravity_live_votes
-         WHERE cosmo_poll_id IN (
-           SELECT cosmo_poll_id FROM gravity_polls
-           WHERE finalized = 1 AND updated_at < ?
-         )`,
-      )
-      .bind(pruneCutoffIso),
-  ];
-
-  // Refresh precomputed all-time distinct voter counts only when a live poll actually updated
-  if (pollsRecomputed > 0) {
-    for (const artistId of ["triples", "artms"] as const) {
-      tailStmts.push(
+    votesAdded = votes.length;
+    for (let i = 0; i < votes.length; i += 150)
+      writes.push(
         rawD1
           .prepare(
-            `INSERT INTO sync_state (chain, last_indexed_block, last_indexed_timestamp, total_tokens_indexed, updated_at)
-             VALUES (?, ?, ?, (SELECT COUNT(DISTINCT wallet) FROM gravity_wallet_poll_totals WHERE artist_id = ?), ?)
-             ON CONFLICT(chain) DO UPDATE SET
-               last_indexed_block = excluded.last_indexed_block,
-               last_indexed_timestamp = excluded.last_indexed_timestamp,
-               total_tokens_indexed = excluded.total_tokens_indexed,
-               updated_at = excluded.updated_at`,
+            `INSERT OR REPLACE INTO gravity_live_votes
+      (tx_hash,log_index,chain,como_token_id,on_chain_poll_id,cosmo_poll_id,block_number,voted_at,voter,como_amount)
+      SELECT value->>0,value->>1,'base',value->>2,value->>3,value->>3,value->>4,value->>5,value->>6,value->>7
+      FROM json_each(?)`,
           )
-          .bind(`gravity_voters_${artistId}`, toBlock, nowIso, artistId, nowIso),
+          .bind(JSON.stringify(votes.slice(i, i + 150))),
+      );
+    for (const [id, fin] of dirty)
+      writes.push(
+        rawD1
+          .prepare(
+            `INSERT INTO gravity_coverage(poll_id,finalized_block) VALUES(?,?)
+        ON CONFLICT(poll_id) DO UPDATE SET dirty=1,state='pending',
+        finalized_block=coalesce(excluded.finalized_block,finalized_block)`,
+          )
+          .bind(id, fin),
+        rawD1
+          .prepare(
+            "UPDATE gravity_polls SET finalized=0 WHERE cosmo_poll_id=? AND chain='base'",
+          )
+          .bind(id),
+      );
+    writes.push(
+      rawD1
+        .prepare(
+          `INSERT INTO sync_state(chain,last_indexed_block,last_indexed_timestamp,total_tokens_indexed,updated_at)
+      VALUES('base_gravity_capture',?,?,?,?) ON CONFLICT(chain) DO UPDATE SET last_indexed_block=excluded.last_indexed_block,
+      last_indexed_timestamp=excluded.last_indexed_timestamp,total_tokens_indexed=total_tokens_indexed+excluded.total_tokens_indexed,
+      updated_at=excluded.updated_at`,
+        )
+        .bind(toBlock, await timeAt(toBlock), votesAdded, nowIso),
+    );
+    await batch(writes);
+  }
+  // Keep three of the fifteen reads available to the least recently
+  // attempted bodies, even when every new block brings more than a page.
+  // The remaining slots keep the untouched-first order and can also retry.
+  const queue = await rawD1
+    .prepare(
+      `WITH retries AS MATERIALIZED (
+        SELECT tx_hash FROM gravity_reveals WHERE resolved=0 AND attempts>0
+        ORDER BY last_attempt,attempts,block_number,tx_hash LIMIT 3
+      ), front AS (
+        SELECT tx_hash FROM gravity_reveals WHERE resolved=0
+        ORDER BY attempts,block_number,tx_hash LIMIT 15
+      )
+      SELECT * FROM gravity_reveals WHERE tx_hash IN
+        (SELECT tx_hash FROM front UNION SELECT tx_hash FROM retries)
+      ORDER BY tx_hash IN (SELECT tx_hash FROM retries) DESC,attempts,block_number,tx_hash LIMIT 15`,
+    )
+    .all<{
+      tx_hash: string;
+      poll_id: number;
+      token_id: number;
+      block_number: number;
+    }>();
+  const updates: D1PreparedStatement[] = [];
+  for (const row of queue.results) {
+    let decoded: ReturnType<typeof decodeAbstractRevealCalldata> = null;
+    try {
+      const tx = await rpcCall<{
+        hash?: string;
+        blockNumber?: string;
+        to?: string;
+        input: string;
+      }>(baseRpcUrls, "eth_getTransactionByHash", [row.tx_hash]);
+      if (
+        tx?.input &&
+        (!tx.hash || tx.hash.toLowerCase() === row.tx_hash) &&
+        (!tx.to || tx.to.toLowerCase() === GRAVITY_CONTRACTS.BASE_GRAVITY) &&
+        (!tx.blockNumber || Number(tx.blockNumber) === row.block_number)
+      )
+        decoded = decodeAbstractRevealCalldata(tx.input);
+    } catch {
+      /* keep unresolved */
+    }
+    const valid =
+      decoded &&
+      decoded.tokenId === row.token_id &&
+      decoded.pollId === row.poll_id &&
+      decoded.candidateIds.length;
+    updates.push(
+      rawD1
+        .prepare(
+          "UPDATE gravity_reveals SET attempts=attempts+1,decoded=?,resolved=?,last_attempt=? WHERE tx_hash=?",
+        )
+        .bind(
+          valid ? JSON.stringify(decoded) : null,
+          valid ? 1 : 0,
+          valid ? 0 : Date.parse(nowIso),
+          row.tx_hash,
+        ),
+    );
+    if (valid) {
+      revealsDecoded += decoded!.candidateIds.length;
+      updates.push(
+        rawD1
+          .prepare("UPDATE gravity_coverage SET dirty=1 WHERE poll_id=?")
+          .bind(row.poll_id),
       );
     }
   }
-
-  await rawD1.batch(tailStmts);
-
+  if (updates.length) await batch(updates);
+  // A successful poll can become dirty again as reveals arrive. Only a
+  // still-failed publication gets the reserved slot on the next page.
+  const jobs = await rawD1
+    .prepare(
+      `WITH retries AS (
+        SELECT poll_id FROM gravity_coverage WHERE dirty=1 AND last_attempt>0
+        ORDER BY last_attempt,attempts,poll_id LIMIT 1
+      )
+      SELECT poll_id,finalized_block FROM gravity_coverage
+      WHERE dirty=1 ORDER BY poll_id IN (SELECT poll_id FROM retries) DESC,
+        CASE WHEN last_attempt>0 THEN attempts ELSE 0 END,poll_id LIMIT 4`,
+    )
+    .all<{ poll_id: number; finalized_block: number | null }>();
+  for (const job of jobs.results) {
+    const ok = await recomputeLivePollInD1(
+      db,
+      rawD1,
+      job.poll_id,
+      job.finalized_block,
+      owner,
+    ).catch(() => {
+      console.warn("Gravity publication deferred", job.poll_id);
+      return false;
+    });
+    if (ok) pollsRecomputed++;
+    else
+      await batch([
+        rawD1
+          .prepare(
+            `UPDATE gravity_coverage SET attempts=attempts+1,last_attempt=?,state='awaiting metadata or replay'
+      WHERE poll_id=? AND dirty=1`,
+          )
+          .bind(Date.parse(nowIso), job.poll_id),
+      ]);
+  }
   return {
     metadataRefreshed,
     votesAdded,

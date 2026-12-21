@@ -10,6 +10,8 @@ export interface SaleRoundInput {
   artistId: string;
   startAt: string; // ISO date or timestamp
   includeInPopularity: boolean;
+  // Distinct wallets across the entire release. Member audiences may overlap.
+  uniqueBuyers?: number;
   memberMints: MemberMintInput[];
 }
 
@@ -252,7 +254,7 @@ export function computeArtistSeriesStats(
 
     // Gate anomaly detection & baselines on meaningful round volume and comparable roster size
     // (filters tiny promo/stray mints AND 2–5 member subunit drops whose raw ranks cannot be compared to 24-member rounds)
-    const roundBuyerVolume = baseStats.reduce((sum, s) => sum + s.uniqueBuyers, 0);
+    const roundBuyerVolume = round.uniqueBuyers ?? Math.max(0, ...baseStats.map((s) => s.uniqueBuyers));
     const participatingCount = baseStats.length;
     const meetsVolumeThreshold =
       roundBuyerVolume >= thresholds.minRoundUniqueBuyers &&
@@ -375,7 +377,7 @@ const MS_PER_DAY = 86_400_000;
 export function correlateEventsForMemberRound(
   roundStartAt: string,
   artistId: string,
-  memberId: string | null,
+  memberId: string | readonly string[] | null,
   events: TimelineEventInput[],
   daysBefore = 14,
   daysAfter = 7,
@@ -389,7 +391,8 @@ export function correlateEventsForMemberRound(
     if (ev.artistId !== artistId) continue;
 
     const isGroupEvent = ev.members.length === 0;
-    const isMemberEvent = memberId !== null && ev.members.includes(memberId);
+    const isMemberEvent = typeof memberId === "string" ? ev.members.includes(memberId)
+      : !!memberId?.some(id => ev.members.includes(id));
     if (!isGroupEvent && !isMemberEvent) continue;
 
     const evStartMs = Date.parse(ev.eventDate + "T00:00:00Z");
@@ -416,7 +419,9 @@ export function correlateEventsForMemberRound(
   }
 
   matches.sort((a, b) => {
-    if (a.scope !== b.scope) return a.scope === "member" ? -1 : 1;
+    // Member profiles retain their member-first emphasis. For a release
+    // with several participating members, nearest dates come first.
+    if (typeof memberId === "string" && a.scope !== b.scope) return a.scope === "member" ? -1 : 1;
     return Math.abs(a.dayOffset) - Math.abs(b.dayOffset);
   });
 

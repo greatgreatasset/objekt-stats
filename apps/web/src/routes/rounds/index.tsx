@@ -1,331 +1,360 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { Search } from "lucide-react";
-import { useMemo, useState } from "react";
-import { compareSeasonsDesc } from "@objekt-stats/stats";
-import { getArtistOverview, type ArtistSlug } from "../../lib/server/queries";
-
-function compareStartAtDesc(a: string, b: string): number {
-  const aMs = Date.parse(a);
-  const bMs = Date.parse(b);
-  if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
-    return bMs - aMs;
-  }
-  return b.localeCompare(a);
-}
+import { ArrowLeft, ArrowRight, ChevronRight, SearchX } from "lucide-react";
+import { getReleaseCatalog } from "../../lib/server/queries";
+import {
+  catalogSearch,
+  catalogFilters,
+  catalogSorts,
+  classLabel,
+  releaseType,
+  type CatalogSearch,
+} from "../../lib/catalog";
+import { ReleaseSearch, ClassMark } from "../../components/ReleaseSearch";
+import { DataTime, useLiveRefresh } from "../../components/DataTime";
 
 export const Route = createFileRoute("/rounds/")({
-  validateSearch: (search: Record<string, unknown>): { artist?: ArtistSlug } => ({
-    artist: search.artist === "artms" ? "artms" : undefined,
-  }),
-  loaderDeps: ({ search }) => ({ artist: search.artist ?? "triples" }),
-  loader: ({ deps }) => getArtistOverview({ data: deps.artist }),
+  validateSearch: catalogSearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ deps }) => getReleaseCatalog({ data: deps }),
+  head: ({ loaderData }) => {
+    const name = loaderData?.artist === "artms" ? "ARTMS" : "tripleS";
+    const title = name + " release catalog · Objekt Stats";
+    const desc =
+      "Find " +
+      name +
+      " Objekts by member, card number, class or season. Compare supply, estimated wallets and release details.";
+    return {
+      meta: [
+        { title },
+        { name: "description", content: desc },
+        { property: "og:title", content: title },
+        { property: "og:description", content: desc },
+      ],
+    };
+  },
   component: RoundsPage,
 });
 
 function RoundsPage() {
   const data = Route.useLoaderData();
-  const { artist } = Route.useSearch();
-  const [filter, setFilter] = useState<
-    | "all"
-    | "popularity"
-    | "solo"
-    | "First"
-    | "Double"
-    | "random"
-    | "physical"
-    | "reward"
-    | "subscription"
-  >("all");
-  const [seasonFilter, setSeasonFilter] = useState<string>("all");
-  const [query, setQuery] = useState("");
-  const [sortBy, setSortBy] = useState<"date" | "buyers" | "mints" | "members">(
-    "date",
-  );
-
-  const artistName = data.artist?.name ?? (artist === "artms" ? "ARTMS" : "tripleS");
-  const memberById = new Map(data.members.map((m) => [m.id, m]));
-  const seasons = useMemo(() => {
-    const latestBySeason = new Map<string, string>();
-    for (const r of data.rounds) {
-      const prev = latestBySeason.get(r.season);
-      if (!prev || compareStartAtDesc(r.startAt, prev) < 0) {
-        latestBySeason.set(r.season, r.startAt);
-      }
-    }
-    return Array.from(latestBySeason.entries())
-      .sort(([seasonA, tsA], [seasonB, tsB]) =>
-        compareSeasonsDesc(seasonA, seasonB, tsA, tsB),
-      )
-      .map(([season]) => season);
-  }, [data.rounds]);
-  const activeSeasonFilter =
-    seasonFilter !== "all" && seasons.includes(seasonFilter)
-      ? seasonFilter
-      : "all";
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return data.rounds
-      .filter((r) => {
-        if (filter === "popularity" && !r.includeInPopularity) return false;
-        if (filter === "solo" && r.participatingMembers !== 1) return false;
-        if (filter === "First" && r.objektClass !== "First") return false;
-        if (filter === "Double" && r.objektClass !== "Double") return false;
-        if (
-          filter === "random" &&
-          r.saleMechanic !== "random_pack" &&
-          r.saleMechanic !== "unit_random" &&
-          r.saleMechanic !== "dual_distribution"
-        ) {
-          return false;
-        }
-        if (filter === "physical" && r.saleMechanic !== "physical_scan") return false;
-        if (filter === "reward" && r.saleMechanic !== "reward") return false;
-        if (filter === "subscription" && r.saleMechanic !== "subscription") return false;
-        if (activeSeasonFilter !== "all" && r.season !== activeSeasonFilter) return false;
-        if (
-          q &&
-          !r.title.toLowerCase().includes(q) &&
-          !r.season.toLowerCase().includes(q) &&
-          !r.slug.toLowerCase().includes(q) &&
-          !(r.apolloEventName ?? "").toLowerCase().includes(q) &&
-          !(r.apolloEraName ?? "").toLowerCase().includes(q) &&
-          !(r.apolloDescription ?? "").toLowerCase().includes(q)
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === "buyers") return b.uniqueBuyers - a.uniqueBuyers || b.totalMints - a.totalMints;
-        if (sortBy === "mints") return b.totalMints - a.totalMints;
-        if (sortBy === "members") return b.participatingMembers - a.participatingMembers;
-        return (
-          compareStartAtDesc(a.startAt, b.startAt) ||
-          b.uniqueBuyers - a.uniqueBuyers ||
-          b.totalMints - a.totalMints
-        );
-      });
-  }, [data.rounds, filter, activeSeasonFilter, query, sortBy]);
-
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const artistName = data.artist === "artms" ? "ARTMS" : "tripleS";
+  const filtered = Boolean(search.q || search.filter || search.season);
+  useLiveRefresh(false);
+  const change = (value: CatalogSearch) =>
+    void navigate({
+      search: (prev) => catalogSearch({ ...prev, ...value, page: undefined }),
+      resetScroll: false,
+    });
+  const reset = { artist: search.artist };
+  const controls =
+    "mt-2 block h-11 w-full min-w-0 truncate rounded-lg border border-zinc-700/90 bg-[#0c0d11] px-2.5 text-sm text-zinc-100";
+  const columns =
+    "@min-[59rem]:grid @min-[59rem]:grid-cols-[minmax(0,2.15fr)_1fr_1.15fr_5.625rem_4.1rem_5.625rem_5.625rem_1rem] @min-[59rem]:items-center @min-[59rem]:gap-x-3";
   return (
-    <div className="space-y-6">
-      <header className="border-b border-zinc-800/90 pb-5 space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-          {artistName} <span className="font-normal text-zinc-400">Sale Rounds</span>
-        </h1>
-        <p className="text-sm text-zinc-400">
-          Showing all indexed releases, most recent first. Switch filters to
-          inspect Member-Select Paid, Solo Drops, Random Packs, SCO grid
-          rewards, Pass+, or Physical QR scans.
-        </p>
+    <div className="@container space-y-5">
+      <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+        <div>
+          <p className="mb-1 font-mono text-xs uppercase tracking-widest text-[var(--accent)]">
+            {artistName} · {data.counts.all.toLocaleString()} releases
+          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+            Release catalog
+          </h1>
+        </div>
+        <DataTime iso={data.updatedAt} status={data.status} />
       </header>
-
-      {/* Controls */}
-      <div className="flex flex-col gap-3 rounded-lg border border-zinc-800/90 bg-[#121215] p-3.5 sm:p-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search season, class, or collection number..."
-              className="w-full rounded-md border border-zinc-800 bg-[#0c0c0e] py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+      <div className="rounded-xl border border-zinc-800 bg-[#141519] p-4 sm:p-5">
+        <div className="grid grid-cols-2 items-end gap-3 @min-[59rem]:grid-cols-[minmax(290px,2fr)_1fr_1.2fr_1fr]">
+          <div className="col-span-2 @min-[59rem]:col-span-1">
+            <ReleaseSearch
+              artist={data.artist}
+              initial={search.q}
+              submit={(q) => change({ q })}
             />
           </div>
-
-          <select
-            value={activeSeasonFilter}
-            onChange={(e) => setSeasonFilter(e.target.value)}
-            aria-label="Filter by season"
-            className="rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
-          >
-            <option value="all">All Seasons ({seasons.length})</option>
-            {seasons.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={sortBy}
-            onChange={(e) =>
-              setSortBy(
-                e.target.value as "date" | "buyers" | "mints" | "members",
-              )
-            }
-            aria-label="Sort sale rounds"
-            className="rounded-md border border-zinc-800 bg-[#0c0c0e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-600 focus:outline-none"
-          >
-            <option value="date">Sort: Most Recent</option>
-            <option value="buyers">Sort: Most Unique Buyers</option>
-            <option value="mints">Sort: Highest Mint Volume</option>
-            <option value="members">Sort: Most Members</option>
-          </select>
+          <label className="text-xs font-medium text-zinc-300">
+            Season
+            <select
+              className={controls}
+              value={search.season ?? ""}
+              onChange={(e) => change({ season: e.target.value })}
+            >
+              <option value="">All seasons</option>
+              {data.seasons.map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+              {search.season && !data.seasons.includes(search.season) && (
+                <option>{search.season}</option>
+              )}
+            </select>
+          </label>
+          <label className="text-xs font-medium text-zinc-300">
+            Release type
+            <select
+              className={controls}
+              value={search.filter ?? "all"}
+              onChange={(e) =>
+                change({ filter: e.target.value as CatalogSearch["filter"] })
+              }
+            >
+              {Object.entries(catalogFilters).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="col-span-2 text-xs font-medium text-zinc-300 @min-[59rem]:col-span-1">
+            Sort by
+            <select
+              className={controls}
+              value={search.sort ?? "date"}
+              onChange={(e) =>
+                change({ sort: e.target.value as CatalogSearch["sort"] })
+              }
+            >
+              {Object.entries(catalogSorts).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
-
-        <div className="flex flex-wrap gap-1.5">
+        <div className="mt-3 hidden flex-wrap gap-1.5 @min-[37rem]:flex">
           {(
             [
-              ["all", `All Releases (${data.rounds.length})`],
-              [
-                "popularity",
-                `Member-Select Paid (${data.rounds.filter((r) => r.includeInPopularity).length})`,
-              ],
-              [
-                "solo",
-                `Solo Drops (${data.rounds.filter((r) => r.participatingMembers === 1).length})`,
-              ],
-              ["First", "First (FCO)"],
-              ["Double", "Double (DCO)"],
-              ["random", "Random / Unit Packs"],
-              ["physical", "Physical (A)"],
-              ["reward", "Rewards / Events / SCO"],
-              ["subscription", "Pass+ Subscriptions"],
+              "all",
+              "popularity",
+              "solo",
+              "First",
+              "Double",
+              "subscription",
             ] as const
-          ).map(([key, label]) => (
+          ).map((key) => (
             <button
-              key={key}
               type="button"
-              onClick={() => setFilter(key)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                filter === key
-                  ? "bg-zinc-800 text-white border border-zinc-700"
-                  : "border border-zinc-800 bg-[#0c0c0e] text-zinc-400 hover:text-zinc-100"
-              }`}
+              key={key}
+              aria-pressed={(search.filter ?? "all") === key}
+              onClick={() => change({ filter: key })}
+              className="min-h-10 rounded-full border border-zinc-700/80 px-3 text-xs text-zinc-300 hover:bg-white/5 aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--tint)] aria-pressed:text-[var(--accent)]"
             >
-              {label}
+              {key === "all" ? "All" : catalogFilters[key]}
+              {key in data.counts
+                ? " " +
+                  data.counts[key as keyof typeof data.counts].toLocaleString()
+                : ""}
             </button>
           ))}
         </div>
       </div>
-
-      {filtered.length === 0 ? (
-        <div className="rounded-lg border border-zinc-800/90 bg-[#121215] p-8 text-center space-y-1.5">
-          <h2 className="text-sm font-semibold text-zinc-200">
-            No matching sale rounds
-          </h2>
-          <p className="text-xs text-zinc-400">
-            Try clearing your search or switching category filters.
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-zinc-400">
+        <span role="status" className="min-w-0 break-words text-zinc-300">
+          {data.total === 1
+            ? "1 release"
+            : (data.total
+                ? `${data.offset + 1}–${data.offset + data.releases.length} of ${data.total.toLocaleString()}`
+                : "0") + " releases"}
+          {search.q && (
+            <>
+              {" "}
+              for <strong className="text-white">“{search.q}”</strong>
+            </>
+          )}
+          {filtered && (
+            <Link
+              to="/rounds"
+              search={reset}
+              className="ml-3 text-[var(--accent)] hover:underline"
+            >
+              Clear filters
+            </Link>
+          )}
+        </span>
+        <span>Wallet counts are estimates. Mints include rewards.</span>
+      </div>
+      {!data.total ? (
+        <section className="rounded-xl border border-zinc-800 p-10 text-center">
+          <SearchX className="mx-auto mb-4 text-zinc-400" />
+          <h2 className="font-semibold text-white">No matching releases</h2>
+          <p className="mt-2 text-sm text-zinc-400">
+            Try a member code or a single card number.
           </p>
-        </div>
+          <Link
+            to="/rounds"
+            search={reset}
+            className="mt-4 inline-block text-sm text-[var(--accent)]"
+          >
+            Show every release
+          </Link>
+        </section>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-zinc-800/90 bg-[#121215]">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-zinc-800/80 bg-[#0f0f12] font-mono text-[11px] uppercase tracking-wide text-zinc-500">
-              <tr>
-                <th className="px-4 py-2.5">Round</th>
-                <th className="px-4 py-2.5">Class</th>
-                <th className="px-4 py-2.5">Mechanic</th>
-                <th className="px-4 py-2.5">#1 by Unique Buyers</th>
-                <th className="px-4 py-2.5">Start</th>
-                <th className="px-4 py-2.5 text-right">Members</th>
-                <th className="px-4 py-2.5 text-right">Unique Buyers</th>
-                <th className="px-4 py-2.5 text-right">Total Mints</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-800/60">
-              {filtered.map((r) => {
-                const topBuyerMember = r.topSellerByBuyers
-                  ? memberById.get(r.topSellerByBuyers.memberId)
-                  : null;
-                const topMintMember = r.topSeller
-                  ? memberById.get(r.topSeller.memberId)
-                  : null;
-                const leaderDiffers =
-                  topBuyerMember &&
-                  topMintMember &&
-                  topBuyerMember.id !== topMintMember.id;
-                return (
-                  <tr
-                    key={r.slug}
-                    className="transition-colors hover:bg-zinc-900/60"
+        <div className="overflow-hidden rounded-xl border border-zinc-800 bg-[#121317]">
+          <div
+            className={
+              columns +
+              " hidden bg-white/[0.025] px-5 py-3 text-xs font-medium text-zinc-400"
+            }
+            aria-hidden
+          >
+            <span>Release</span>
+            <span>Distribution</span>
+            <span>Top by wallets</span>
+            <span>First mint</span>
+            <span className="text-right">Members</span>
+            <span className="text-right">Wallets</span>
+            <span className="text-right">Mints</span>
+          </div>
+          <ul className="divide-y divide-zinc-800/80">
+            {data.releases.map((r) => {
+              const winners = r.leaders.filter((m) => m.byWallets);
+              const mintLeaders = r.leaders
+                .filter((m) => m.byMints)
+                .map((m) => m.name)
+                .join(", ");
+              const showMints =
+                mintLeaders &&
+                mintLeaders !== winners.map((m) => m.name).join(", ");
+              const date = r.startAt.slice(0, 10);
+              return (
+                <li key={r.slug}>
+                  <Link
+                    className={
+                      columns +
+                      " group grid grid-cols-2 gap-x-2 gap-y-2 px-4 py-4 text-xs text-zinc-400 outline-offset-[-2px] hover:bg-white/[0.035] sm:px-5"
+                    }
+                    to="/rounds/$slug"
+                    params={{ slug: r.slug }}
                   >
-                    <td className="px-4 py-3">
-                      <Link
-                        to="/rounds/$slug"
-                        params={{ slug: r.slug }}
-                        className="font-medium text-zinc-100 hover:text-white hover:underline underline-offset-2"
-                      >
-                        {r.title}
-                      </Link>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-zinc-500">
-                        <span>{r.season}</span>
-                        {r.apolloEraName && (
-                          <>
-                            <span className="text-zinc-700">·</span>
-                            <span className="text-zinc-400">{r.apolloEraName}</span>
-                          </>
-                        )}
-                        {r.apolloEventType && (
-                          <>
-                            <span className="text-zinc-700">·</span>
-                            <span className="uppercase">{r.apolloEventType}</span>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-zinc-300">
-                      {r.objektClass}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs">
-                      <span
-                        className={
-                          r.includeInPopularity
-                            ? "text-zinc-300"
-                            : "text-zinc-500"
-                        }
-                      >
-                        {r.saleMechanic}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      {topBuyerMember && r.topSellerByBuyers ? (
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="h-2 w-2 rounded-[2px]"
-                              style={{
-                                backgroundColor: topBuyerMember.hexColor,
-                              }}
-                            />
-                            <span className="font-medium text-zinc-100">
-                              {topBuyerMember.name}
+                    <div className="col-span-2 flex min-w-0 items-start gap-2.5 @min-[59rem]:col-span-1">
+                      <ClassMark name={classLabel(r.objektClass)} />
+                      <div className="min-w-0 flex-1">
+                        <div className="break-words text-[0.9375rem] font-medium leading-snug text-zinc-100 group-hover:text-[var(--accent)]">
+                          {r.title}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-2">
+                          <span>{r.season}</span>
+                          {r.participatingMembers > 0 && (
+                            <span className="@min-[59rem]:hidden">
+                              · {r.participatingMembers}{" "}
+                              {r.participatingMembers === 1
+                                ? "member"
+                                : "members"}
                             </span>
-                            <span className="font-mono text-zinc-500 tabular-nums">
-                              {r.topSellerByBuyers.uniqueBuyers.toLocaleString()}
-                            </span>
-                          </div>
-                          {leaderDiffers && topMintMember && (
-                            <div className="font-mono text-[10px] text-zinc-500">
-                              Mints #1: {topMintMember.name}
-                            </div>
+                          )}
+                          {r.era && <span>· {r.era}</span>}
+                          {r.eventType && (
+                            <span className="capitalize">· {r.eventType}</span>
                           )}
                         </div>
+                      </div>
+                      <ChevronRight
+                        size={16}
+                        className="mt-0.5 shrink-0 @min-[59rem]:hidden"
+                      />
+                    </div>
+                    <span
+                      className={
+                        r.ranked ? "text-[var(--accent)]" : "text-zinc-300"
+                      }
+                    >
+                      {releaseType(r.saleMechanic)}
+                    </span>
+                    <span className="col-span-2 min-w-0 break-words text-zinc-300 @max-[59rem]:row-start-4 @min-[59rem]:col-span-1">
+                      {winners.length > 0 ? (
+                        <>
+                          <span className="@min-[59rem]:sr-only">
+                            Top by wallets ·{" "}
+                          </span>
+                          {winners.map((m, i) => (
+                            <span key={m.name}>
+                              {i ? ", " : ""}
+                              <i
+                                className="mr-1 inline-block size-1.5 rounded-full"
+                                style={{ backgroundColor: m.color }}
+                              />
+                              {m.name}
+                            </span>
+                          ))}
+                          <span className="ml-1 tabular-nums text-zinc-400">
+                            {winners[0]!.wallets.toLocaleString()}
+                          </span>
+                          {showMints && (
+                            <span className="block text-zinc-400">
+                              Top mints · {mintLeaders}
+                            </span>
+                          )}
+                        </>
                       ) : (
-                        <span className="text-zinc-600">—</span>
+                        <span className="hidden @min-[59rem]:block">—</span>
                       )}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-zinc-400 tabular-nums">
-                      {r.startAt.slice(0, 10)}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono text-xs text-zinc-400 tabular-nums">
-                      {r.participatingMembers}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-white tabular-nums">
-                      {r.uniqueBuyers.toLocaleString()}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono text-xs text-zinc-300 tabular-nums">
-                      {r.totalMints.toLocaleString()}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    </span>
+                    <time
+                      className="tabular-nums @max-[59rem]:text-right"
+                      dateTime={date}
+                    >
+                      <span className="sr-only">First mint </span>
+                      {date}
+                    </time>
+                    <span className="hidden text-right tabular-nums @min-[59rem]:block">
+                      {r.participatingMembers || "—"}
+                      <span className="sr-only"> members</span>
+                    </span>
+                    <span className="font-mono text-sm font-semibold tabular-nums text-white @min-[59rem]:text-right">
+                      {r.uniqueBuyers.toLocaleString()}{" "}
+                      <span className="font-sans text-xs font-normal text-zinc-400 @min-[59rem]:sr-only">
+                        wallets
+                      </span>
+                    </span>
+                    <span className="text-right font-mono text-sm tabular-nums text-zinc-200">
+                      {r.totalMints.toLocaleString()}{" "}
+                      <span className="font-sans text-xs text-zinc-400 @min-[59rem]:sr-only">
+                        mints
+                      </span>
+                    </span>
+                    <ChevronRight
+                      size={15}
+                      className="hidden group-hover:text-white @min-[59rem]:block"
+                    />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
         </div>
+      )}
+      {data.pages > 1 && (
+        <nav
+          aria-label="Catalog pages"
+          className="flex items-center justify-between gap-2 text-sm"
+        >
+          <Link
+            disabled={data.page === 1}
+            to="/rounds"
+            search={{
+              ...search,
+              page: data.page <= 2 ? undefined : data.page - 1,
+            }}
+            className="flex min-h-11 items-center gap-2 rounded-lg border border-zinc-700 px-3 hover:bg-zinc-800 aria-disabled:opacity-40"
+          >
+            <ArrowLeft size={15} />
+            Previous
+          </Link>
+          <span className="text-zinc-400">
+            {data.page} / {data.pages}
+          </span>
+          <Link
+            disabled={data.page === data.pages}
+            to="/rounds"
+            search={{ ...search, page: data.page + 1 }}
+            className="flex min-h-11 items-center gap-2 rounded-lg border border-zinc-700 px-3 hover:bg-zinc-800 aria-disabled:opacity-40"
+          >
+            Next
+            <ArrowRight size={15} />
+          </Link>
+        </nav>
       )}
     </div>
   );

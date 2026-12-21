@@ -31,6 +31,51 @@ const MEMBERS: EarningsMemberInfo[] = [
 ];
 
 describe("classifyCollectionForEarnings", () => {
+  it.each(["pass_plus", "dual_distribution", "free_reward", "unknown"])(
+    "keeps digital seasonal FCO pricing with noisy %s provenance",
+    (provenance) => {
+      const card = {
+        objektClass: "First",
+        onOffline: "online",
+        collectionNo: "120z",
+        roundSaleMechanic: "member_select",
+        apolloProvenanceClass: provenance,
+      };
+      expect(classifyCollectionForEarnings(card)).toBe("fco");
+      expect(
+        classifyCollectionForEarnings({
+          ...card,
+          roundSaleMechanic: "unverified",
+        }),
+      ).toBe("unverified");
+    },
+  );
+  it.each(["unverified", "dual_distribution", "mixed"])(
+    "excludes %s from priced and free totals",
+    (mechanic) => {
+      expect(
+        classifyCollectionForEarnings({
+          objektClass: "Double",
+          onOffline: "online",
+          collectionNo: "341Z",
+          roundSaleMechanic: mechanic,
+        }),
+      ).toBe("unverified");
+    },
+  );
+
+  it("respects mixed distribution evidence even on a legacy member-select round", () => {
+    expect(
+      classifyCollectionForEarnings({
+        objektClass: "Double",
+        onOffline: "online",
+        collectionNo: "341Z",
+        roundSaleMechanic: "member_select",
+        apolloProvenanceClass: "dual_distribution",
+      }),
+    ).toBe("unverified");
+  });
+
   it("excludes native free classes (Welcome, online Special SCO, Zero, online Premier PCO)", () => {
     expect(
       classifyCollectionForEarnings({
@@ -215,10 +260,9 @@ describe("computeMemberEarnings", () => {
 
     // Verify waterfall conservation: gross = platformFees + modhaus + member
     const t = res.totals;
-    expect(t.platformFeesUsd + t.totalModhausEarningsUsd + t.totalMemberEarningsUsd).toBeCloseTo(
-      t.totalGrossUsd,
-      1,
-    );
+    expect(
+      t.platformFeesUsd + t.totalModhausEarningsUsd + t.totalMemberEarningsUsd,
+    ).toBeCloseTo(t.totalGrossUsd, 1);
   });
 
   it("respects toggling spin deduction, Pass+, physical scans, and member split %", () => {
@@ -274,6 +318,33 @@ describe("computeMemberEarnings", () => {
 
     expect(preWeb.hasPartialCoverageSeason).toBe(false);
     expect(preWeb.totals.effectiveFeePct).toBeCloseTo(30, 1);
+  });
+
+  it("deducts paired FCOs by recipient and estimates only the remaining inputs", () => {
+    const params = {
+      artistId: "triples",
+      members: MEMBERS,
+      seasons: [{ ...seasons[0]!, allClassSpins: 5, pairedSpinInputs: 4 }],
+      rows: rows
+        .filter((r) => r.season === "Binary02")
+        .map((r) => ({
+          ...r,
+          pairedFcoMints: r.memberId === MEMBERS[1]!.id ? 3 : 0,
+        })),
+    };
+    const observed = computeMemberEarnings({
+      ...params,
+      config: { deductSpinMints: false },
+    });
+    expect(observed.totals.estSpinFcoMints).toBe(3);
+    expect(
+      observed.members.find((m) => m.member.id === MEMBERS[1]!.id)
+        ?.estSpinFcoMints,
+    ).toBe(3);
+    const estimated = computeMemberEarnings(params);
+    expect(estimated.totals.estSpinFcoMints).toBe(4);
+    expect(estimated.seasons[0]!.estSpinFcoMints).toBe(4);
+    expect(estimated.totals.paidFcoMints).toBe(2496);
   });
 
   it("never produces negative paidFcoMints when spins exceed a member's raw FCOs", () => {

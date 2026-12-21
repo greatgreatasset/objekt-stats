@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "offers": [
+    {
+      "event": "f423dc5b-70b8-4aab-8df8-156177592151",
+      "campaign": "artms-abstract",
+      "key": "artms-divine01-dco-347z",
+      "artist": "artms",
+      "season": "Divine01",
+      "class": "Double",
+      "number": "347Z",
+      "route": "COSMO web shop, Abstract ETH",
+      "members": ["HeeJin", "HaSeul", "KimLip", "JinSoul", "Choerry"],
+      "member_choice": "random",
+      "quantity": 1,
+      "usd_cents": 329,
+      "open": "2025-11-20T10:00:00+09:00",
+      "close": "2025-11-23T10:00:00+09:00",
+      "announcement": "https://x.com/official_artms/status/1990948135556833365",
+      "source": "https://www.youtube.com/watch?v=dgfcKTfy0EA&t=79s",
+      "source_date": "2025-11-21",
+      "at": "01:19",
+      "observation": "The recorded detail page lists 347Z, the five members and a random designation on the member line. The single item is selected. No other quantity prices or odds were transcribed.",
+      "scope": "Only the displayed product. No per-token proof of channel, payment or purchase quantity."
+    }
+  ]
+}

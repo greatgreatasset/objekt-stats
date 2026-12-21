@@ -362,6 +362,10 @@ async function main() {
         }
 
         const payload = res.data;
+        if (payload.data?.collectionId !== target.apolloSlug) {
+          errorCount++;
+          continue;
+        }
         const ev = payload.data?.event ?? null;
         const desc = payload.data?.description?.trim() || null;
         const era = ev?.era ?? null;
@@ -507,6 +511,8 @@ async function main() {
     25,
   );
 
+  // Only a completed import should schedule the new evidence for review.
+  allStatements.push("UPDATE release_reviews SET dirty=1;");
   const MAX_CHUNK_BYTES = 1_600_000;
   let chunkIdx = 1;
   let currentLines: string[] = [

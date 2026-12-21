@@ -1,3 +1,4 @@
+import { walletLimit, walletBody } from "../../../lib/server/wallet-requests";
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
 import {
@@ -11,13 +12,14 @@ export const Route = createFileRoute("/api/wallet/polygon")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        const limited = walletLimit(request);
+        if (limited) return limited;
         try {
-          const body = (await request.json()) as {
-            polygonAddress?: string;
-            eraIndex?: number;
-          };
-
-          const polygonAddress = (body.polygonAddress ?? "").trim().toLowerCase();
+          const body = await walletBody(request);
+          if (body instanceof Response) return body;
+          if (Object.keys(body).length !== 2 || typeof body.polygonAddress !== "string" || typeof body.eraIndex !== "number")
+            return Response.json({error:"Expected polygonAddress and eraIndex."},{status:400});
+          const polygonAddress = body.polygonAddress.trim().toLowerCase();
           if (!/^0x[a-f0-9]{40}$/.test(polygonAddress)) {
             return Response.json(
               { error: "Invalid polygonAddress (expected 0x EVM address)." },

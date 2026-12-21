@@ -37,7 +37,7 @@ export const Route = createFileRoute("/gravity/")({
     const totalComo = loaderData?.macro.totalComo ?? 0;
     const totalGravities = loaderData?.macro.totalGravities ?? 0;
     const title = `${artistName} Gravity & COMO Voting Analytics — Objekt Stats`;
-    const desc = `Track all ${totalGravities} ${artistName} Gravities and ${totalComo.toLocaleString()} COMO burned on Polygon & Abstract: live results, whale concentration, 1-wallet-1-vote flips, top voters, and member backing vs. Objekt sales.`;
+    const desc = `Track all ${totalGravities} ${artistName} Gravities and ${totalComo.toLocaleString()} COMO burned on Polygon, Abstract and Base with indexed results, concentration, unique supporters per candidate, top voters, and member backing vs. Objekt sales.`;
     return {
       meta: [
         { title },
@@ -94,7 +94,7 @@ function GravityOverviewPage() {
   );
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<
-    "all" | "grand-gravity" | "event-gravity" | "abstract" | "polygon" | "flips"
+    "all" | "grand-gravity" | "event-gravity" | "abstract" | "polygon" | "base" | "flips"
   >("all");
   const [archiveSort, setArchiveSort] = useState<
     "newest" | "como_desc" | "voters_desc" | "whale_desc"
@@ -119,6 +119,7 @@ function GravityOverviewPage() {
         return false;
       if (typeFilter === "event-gravity" && g.gravityType !== "event-gravity")
         return false;
+      if (typeFilter === "base" && g.chain !== "base") return false;
       if (typeFilter === "abstract" && g.chain !== "abstract") return false;
       if (typeFilter === "polygon" && g.chain !== "polygon") return false;
       if (typeFilter === "flips" && g.flippedPollsCount === 0) return false;
@@ -208,7 +209,7 @@ function GravityOverviewPage() {
               ACTIVE &amp; UPCOMING {artistName.toUpperCase()} GRAVITIES
             </div>
             <span className="text-[11px] font-mono text-zinc-400">
-              Vote totals cover Polygon and Abstract only
+              Active poll totals are provisional
             </span>
           </div>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -275,17 +276,15 @@ function GravityOverviewPage() {
               </span>
             </h1>
             <p className="text-sm text-zinc-400">
-              Complete on-chain COMO voting ledger across Polygon (2022–2025)
-              &amp; Abstract (2025–present) — whale concentration, 1-wallet-1-vote
-              flips, final-hour snipes, and member Gravity backing vs. Objekt
-              sales.
+              Polygon, Abstract and Base · {macro.partial} polls have partial coverage or await reconciliation.
+              Totals include indexed votes. Leader comparisons require complete results and untied leaders.
             </p>
           </div>
           {data.syncStatus && (
             <div className="text-[11px] font-mono text-zinc-500 shrink-0">
-              Abstract Gravity block{" "}
+              {data.syncStatus.chain} Gravity capture{" "}
               <span className="text-zinc-300">
-                #{data.syncStatus.lastBlock.toLocaleString()}
+                #{data.syncStatus.lastBlock.toLocaleString()}<br />{data.syncStatus.capturedAt}
               </span>
             </div>
           )}
@@ -301,7 +300,7 @@ function GravityOverviewPage() {
               </span>
               <span className="text-xs text-zinc-500 font-mono tabular-nums">
                 {formatCompact(macro.polygonComo)} Poly ·{" "}
-                {formatCompact(macro.abstractComo)} Abs
+                {formatCompact(macro.abstractComo)} Abs · {formatCompact(macro.baseComo)} Base
               </span>
             </div>
           </div>
@@ -350,14 +349,14 @@ function GravityOverviewPage() {
           <div className="hidden sm:block h-7 w-px bg-zinc-800 self-center" />
 
           <div>
-            <div className="text-xs text-zinc-500">Whale Flips</div>
+            <div className="text-xs text-zinc-500">Different leaders</div>
             <div className="mt-0.5 flex items-baseline gap-2">
               <span className="font-mono text-xl font-semibold text-rose-400 tabular-nums">
                 {macro.flippedPollsCount}
               </span>
               <span className="text-xs text-zinc-500 tabular-nums">
                 {macro.flipRatePct.toFixed(1)}% of {macro.revealedPollsCount}{" "}
-                revealed
+                comparable polls
               </span>
             </div>
           </div>
@@ -381,7 +380,7 @@ function GravityOverviewPage() {
         {(
           [
             { id: "archive", label: "Gravity Archive", icon: Vote, count: data.archive.length },
-            { id: "economy", label: "COMO Economy & Whale Flips", icon: Flame, count: data.whaleFlips.length },
+            { id: "economy", label: "COMO and supporters", icon: Flame, count: data.whaleFlips.length },
             { id: "voters", label: "All-Time Top Voters", icon: Crown, count: data.topAllTimeVoters.length },
             { id: "members", label: "Member Backing vs. Sales", icon: Scale, count: scatterMembers.length },
           ] as const
@@ -438,9 +437,10 @@ function GravityOverviewPage() {
                   { id: "all", label: "All" },
                   { id: "grand-gravity", label: "Grand Gravity" },
                   { id: "event-gravity", label: "Event Gravity" },
+                  { id: "base", label: "Base" },
                   { id: "abstract", label: "Abstract" },
                   { id: "polygon", label: "Polygon" },
-                  { id: "flips", label: "Whale Flips" },
+                  { id: "flips", label: "Different leaders" },
                 ] as const
               ).map((chip) => (
                 <button
@@ -543,7 +543,7 @@ function GravityOverviewPage() {
                                   : "bg-purple-500/15 text-purple-300"
                               }`}
                             >
-                              {g.chain === "abstract" ? "ABS" : "POLY"}
+                              {g.chain === "base" ? "BASE" : g.chain === "abstract" ? "ABS" : "POLY"}
                             </span>
                             {g.pollCount > 1 && (
                               <span className="text-zinc-400">
@@ -552,7 +552,7 @@ function GravityOverviewPage() {
                             )}
                             {g.flippedPollsCount > 0 && (
                               <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
-                                WHALE FLIP
+                                Different leaders
                               </span>
                             )}
                           </div>
@@ -611,7 +611,7 @@ function GravityOverviewPage() {
         </section>
       )}
 
-      {/* TAB 2: MACRO COMO ECONOMY & WHALE FLIPS */}
+      {/* TAB 2: MACRO COMO ECONOMY & Different leadersS */}
       {activeTab === "economy" && data.archive.length > 0 && (
         <section className="space-y-6">
           {/* Interactive COMO Burned Over Time Chart */}
@@ -622,7 +622,7 @@ function GravityOverviewPage() {
                   COMO Burned per Gravity Over Time
                 </h2>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Chronological burn across Polygon (purple) and Abstract (cyan).
+                  Chronological burn across Polygon (purple), Abstract (cyan) and Base (blue).
                   Click any bar to open its full poll breakdown.
                 </p>
               </div>
@@ -638,9 +638,10 @@ function GravityOverviewPage() {
                   />
                   Abstract
                 </span>
+                <span className="text-blue-400">Base</span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-rose-400" />
-                  Whale Flip
+                  Different leaders
                 </span>
               </div>
             </div>
@@ -708,7 +709,7 @@ function GravityOverviewPage() {
                   const x = i * step + 1;
                   const y = 190 - barH;
                   const fill =
-                    item.chain === "polygon" ? "#a855f7" : accent;
+                    item.chain === "polygon" ? "#a855f7" : item.chain === "base" ? "#407dff" : accent;
                   const isHovered = hoveredBarIdx === i;
                   return (
                     <g
@@ -753,18 +754,17 @@ function GravityOverviewPage() {
             </div>
           </div>
 
-          {/* Whale Flips Spotlight */}
+          {/* Different leaders Spotlight */}
           {data.whaleFlips.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-rose-400" />
-                    1-Wallet-1-Vote vs. COMO — Whale Flips
+                    Different leaders by COMO and supporters
                   </h2>
                   <p className="text-xs text-zinc-400 mt-0.5">
-                    Polls where the most popular choice by individual voter count
-                    lost to heavier COMO wallets.
+                    Each wallet counts once per candidate it supports. A wallet can support several candidates.
                   </p>
                 </div>
                 <span className="font-mono text-xs text-rose-300">
@@ -794,7 +794,7 @@ function GravityOverviewPage() {
                       </div>
                       {f.decisiveTopVoters !== null && (
                         <span className="shrink-0 rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-mono text-rose-300">
-                          Decided by top {f.decisiveTopVoters}
+                          Margin exceeded by top {f.decisiveTopVoters}
                         </span>
                       )}
                     </div>
@@ -814,7 +814,7 @@ function GravityOverviewPage() {
                       </div>
                       <div className="rounded-lg border border-sky-500/25 bg-sky-500/5 p-2.5">
                         <div className="text-[10px] font-mono uppercase text-sky-300">
-                          1-Wallet-1-Vote Winner
+                          Most unique supporters
                         </div>
                         <div className="mt-1 font-medium text-white truncate">
                           {f.voterWinnerTitle}
@@ -925,7 +925,7 @@ function GravityOverviewPage() {
                 All-Time Top {artistName} Gravity Voters
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Ranked by cumulative COMO spent across Polygon &amp; Abstract.
+                Ranked by cumulative COMO spent across Polygon, Abstract and Base.
                 Click any voter to inspect their full Objekt cost &amp; Gravity
                 history on User Cost.
               </p>
@@ -1027,7 +1027,7 @@ function GravityOverviewPage() {
                               : "bg-purple-500/15 text-purple-300"
                         }`}
                       >
-                        {v.chains.toUpperCase()}
+                        {v.chains === "both" ? "POLY + ABS" : v.chains.toUpperCase()}
                       </span>
                     </td>
                   </tr>

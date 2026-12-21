@@ -17,7 +17,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Track every Modhaus COSMO Objekt sale round on Polygon & Abstract, compare tripleS S1–S24 and ARTMS member popularity trajectories, and correlate trends with real-world events.",
+          "Explore tripleS and ARTMS Objekt releases, card supply, wallet estimates and member trends across Polygon, Abstract and Base.",
       },
     ],
     links: [

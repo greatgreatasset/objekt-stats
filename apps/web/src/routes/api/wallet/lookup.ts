@@ -1,5 +1,7 @@
+import { walletLimit } from "../../../lib/server/wallet-requests";
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
+import { matchesMigration } from "../../../lib/base-history";
 import { loadWalletHistory } from "../../../lib/server/base-wallet";
 import { toApolloSlug } from "@objekt-stats/stats";
 import {
@@ -20,8 +22,15 @@ export const Route = createFileRoute("/api/wallet/lookup")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const limited = walletLimit(request);
+        if (limited) return limited;
         const url = new URL(request.url);
         const q = (url.searchParams.get("q") ?? "").trim();
+        const scope = url.searchParams.get("chain") ?? "auto";
+        if (q.length > 80 || (scope !== "auto" && scope !== "base" && scope !== "abstract" && scope !== "polygon") ||
+            (scope !== "auto" && !/^0x[a-f0-9]{40}$/i.test(q))) {
+          return Response.json({ error: "Use a wallet address for single-chain searches." }, { status: 400 });
+        }
         if (!q) {
           return Response.json(
             { error: "Missing query parameter `q` (COSMO nickname or 0x wallet address)." },
@@ -44,26 +53,27 @@ export const Route = createFileRoute("/api/wallet/lookup")({
           const abstractRpc = env.ABSTRACT_RPC_URL || "https://api.mainnet.abs.xyz";
 
           const [{ base, abstract, needsBaseRefresh }, refData, apolloDrops] = await Promise.all([
-            loadWalletHistory(identity, abstractRpc, env.SNAPSHOTS),
+            loadWalletHistory(identity, abstractRpc, env.SNAPSHOTS, scope),
             loadWalletReferenceData(db),
             loadAllApolloDrops(db),
           ]);
 
           const warnings: string[] = [];
-          if (base && !base.openingTokenIds.length) {
+          if (scope === "auto" && base && !base.openingTokenIds.length && !abstract) {
             warnings.push("No Objekts migrated to this address. To check earlier activity, search your previous wallet address.");
           }
-          if (base?.openingTokenIds.length && !abstract) {
+          if (scope === "auto" && base?.openingTokenIds.length && !abstract) {
             warnings.push("Base holdings are verified, but earlier wallet history could not be linked. Spend only includes Base activity.");
           }
           let polygonAddress: string | null = null;
-          if (abstract?.migratedTokenIds.length) {
+          const expected = scope === "auto" ? abstract?.migratedTokenIds ?? [] : [];
+          if (expected.length) {
             polygonAddress = await detectLegacyPolygonAddress(
-              abstract.migratedTokenIds,
+              expected,
             );
             if (!polygonAddress) warnings.push("The original Polygon wallet could not be verified. Earlier purchases are missing.");
           } else if (
-            identity.inputType === "address" &&
+            (scope === "auto" || scope === "polygon") && identity.inputType === "address" &&
             !base && !abstract && !needsBaseRefresh
           ) {
             // User may have pasted their old Polygon Ramper address directly
@@ -74,6 +84,11 @@ export const Route = createFileRoute("/api/wallet/lookup")({
           let polygonFromCache = false;
           if (polygonAddress) {
             polygonLogs = await getCachedPolygonLogs(db, polygonAddress);
+            if (polygonLogs && expected.length && !matchesMigration(polygonAddress, polygonLogs, expected)) {
+              warnings.push("Polygon holdings do not match the migration. Polygon history was excluded.");
+              polygonAddress = null;
+              polygonLogs = null;
+            }
             if (polygonLogs !== null) {
               polygonFromCache = true;
             }
@@ -115,10 +130,11 @@ export const Route = createFileRoute("/api/wallet/lookup")({
               migratedTokenCount: abstract?.migratedTokenIds.length ?? 0,
             },
             polygon: {
-              address: polygonAddress,
-              linkedAutomatically:
-                polygonAddress !== null && polygonAddress !== identity.address,
-              loaded: polygonFromCache || (!polygonAddress && !abstract?.migratedTokenIds.length),
+              address: expected.length && !polygonFromCache ? null : polygonAddress,
+              candidate: expected.length && !polygonFromCache ? polygonAddress : null,
+              expected,
+              linkedAutomatically: expected.length > 0 && polygonFromCache,
+              loaded: polygonFromCache || (!polygonAddress && !expected.length),
               fromCache: polygonFromCache,
               logs: polygonLogs ?? [],
               eras: POLYGON_ERAS.map((e) => ({ index: e.index, label: e.label })),
@@ -130,7 +146,7 @@ export const Route = createFileRoute("/api/wallet/lookup")({
             curatedPrices: refData.curatedPrices,
             apolloDrops,
             apolloCollections: apolloColsCache.found,
-          });
+          }, { headers: { "Cache-Control": "private, no-store" } });
         } catch (err) {
           const message =
             err instanceof Error ? err.message : "Failed to load wallet history";

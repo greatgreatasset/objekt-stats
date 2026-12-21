@@ -1,3 +1,4 @@
+import { walletLimit } from "../../../lib/server/wallet-requests";
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
 import { BASE_COMO } from "../../../lib/base-history";
@@ -41,6 +42,7 @@ export interface WalletGravityApiResponse {
     artmsComoSpent: number;
     polygonComoSpent: number;
     abstractComoSpent: number;
+    baseComoSpent: number;
     totalVotes: number;
     pollsParticipated: number;
     gravitiesParticipated: number;
@@ -58,6 +60,8 @@ export const Route = createFileRoute("/api/wallet/gravity")({
   server: {
     handlers: {
       GET: async ({ request }) => {
+        const limited = walletLimit(request);
+        if (limited) return limited;
         const url = new URL(request.url);
         const rawBase = (url.searchParams.get("base") ?? "").trim().toLowerCase();
         const rawAbstract = (url.searchParams.get("abstract") ?? "")
@@ -66,14 +70,13 @@ export const Route = createFileRoute("/api/wallet/gravity")({
         const rawPolygon = (url.searchParams.get("polygon") ?? "")
           .trim()
           .toLowerCase();
-        const rawNickname = (url.searchParams.get("nickname") ?? "").trim();
 
         const isAddr = (s: string) => /^0x[a-f0-9]{40}$/.test(s);
         const wallets = Array.from(
           new Set([rawBase, rawAbstract, rawPolygon].filter(isAddr)),
         );
 
-        if (wallets.length === 0) {
+        if (wallets.length === 0 || [rawBase,rawAbstract,rawPolygon].some(s => s && !isAddr(s))) {
           return Response.json(
             { error: "Provide at least one valid 0x wallet address (`base`, `abstract` or `polygon`)." },
             { status: 400 },
@@ -82,21 +85,7 @@ export const Route = createFileRoute("/api/wallet/gravity")({
 
         const abstractRpc = env.ABSTRACT_RPC_URL || "https://api.mainnet.abs.xyz";
 
-        // Opportunistically persist COSMO nickname mapping for leaderboard enrichment
-        if (isAddr(rawAbstract) && rawNickname) {
-          try {
-            await env.DB.prepare(
-              `INSERT INTO gravity_wallet_nicknames (wallet, nickname, updated_at)
-               VALUES (?, ?, ?)
-               ON CONFLICT(wallet) DO UPDATE SET nickname = excluded.nickname, updated_at = excluded.updated_at`,
-            )
-              .bind(rawAbstract, rawNickname, new Date().toISOString())
-              .run();
-          } catch {
-            // Non-fatal
-          }
-        }
-
+        // Leaderboard names come only from the indexed Gravity data.
         const current = isAddr(rawBase);
         const owner = current ? rawBase : rawAbstract;
         const balance = (id: number) => fetchComoBalance(
@@ -130,27 +119,29 @@ export const Route = createFileRoute("/api/wallet/gravity")({
         }> = [];
 
         try {
-          const placeholders = wallets.map(() => "?").join(", ");
           const res = await env.DB.prepare(
             `SELECT
                w.wallet, w.cosmo_poll_id, w.gravity_id, w.artist_id, w.chain,
                w.total_como, w.vote_count, w.primary_candidate_id, w.candidates_json,
-               w.voted_for_winner, w.first_vote_at, w.last_vote_at,
+               CASE WHEN p.finalized=1 AND p.total_como=p.official_total_como AND p.total_como=p.revealed_como
+                 AND p.total_votes=p.revealed_votes AND (w.chain!='base' OR c.state='complete')
+                 AND (SELECT count(*) FROM gravity_poll_candidates a WHERE a.cosmo_poll_id=p.cosmo_poll_id AND a.como_rank=1)=1
+                 THEN w.voted_for_winner END AS voted_for_winner, w.first_vote_at, w.last_vote_at,
                g.title AS gravity_title, g.gravity_type, g.banner_image_url,
                p.title AS poll_title, p.start_at AS poll_start_at, p.total_como AS poll_total_como
              FROM gravity_wallet_poll_totals w
              LEFT JOIN gravities g ON g.cosmo_id = w.gravity_id
              LEFT JOIN gravity_polls p ON p.cosmo_poll_id = w.cosmo_poll_id
-             WHERE w.wallet IN (${placeholders})
+             LEFT JOIN gravity_coverage c ON c.poll_id=w.cosmo_poll_id
+             WHERE ((w.wallet=? AND w.chain='base') OR (w.wallet=? AND w.chain='abstract') OR (w.wallet=? AND w.chain='polygon'))
              ORDER BY COALESCE(p.start_at, w.first_vote_at) DESC, w.cosmo_poll_id DESC
-             LIMIT 300`,
+             `,
           )
-            .bind(...wallets)
+            .bind(...[rawBase,rawAbstract,rawPolygon].map(address => isAddr(address) ? address : null))
             .all<(typeof rows)[number]>();
           rows = res.results ?? [];
         } catch {
-          // Graceful before migration 0016 is applied
-          rows = [];
+          return Response.json({error:"Gravity history is temporarily unavailable."},{status:503});
         }
 
         // Fetch candidate titles for all polls this wallet participated in
@@ -234,7 +225,7 @@ export const Route = createFileRoute("/api/wallet/gravity")({
         let triplesComoSpent = 0;
         let artmsComoSpent = 0;
         let polygonComoSpent = 0;
-        let abstractComoSpent = 0;
+        let abstractComoSpent = 0, baseComoSpent = 0;
         let totalVotes = 0;
         let winningPolls = 0;
         let revealedPolls = 0;
@@ -250,7 +241,8 @@ export const Route = createFileRoute("/api/wallet/gravity")({
           if (h.artistId === "artms") artmsComoSpent += h.totalComo;
           else triplesComoSpent += h.totalComo;
           if (h.chain === "polygon") polygonComoSpent += h.totalComo;
-          else abstractComoSpent += h.totalComo;
+          else if (h.chain === "base") baseComoSpent += h.totalComo;
+          else if (h.chain === "abstract") abstractComoSpent += h.totalComo;
           if (h.votedForWinner !== null) {
             revealedPolls++;
             if (h.votedForWinner) winningPolls++;
@@ -272,7 +264,7 @@ export const Route = createFileRoute("/api/wallet/gravity")({
             triplesComoSpent,
             artmsComoSpent,
             polygonComoSpent,
-            abstractComoSpent,
+            abstractComoSpent, baseComoSpent,
             totalVotes,
             pollsParticipated: history.length,
             gravitiesParticipated: gravitySet.size,
@@ -290,7 +282,7 @@ export const Route = createFileRoute("/api/wallet/gravity")({
         };
 
         return Response.json(payload, {
-          headers: { "cache-control": "public, max-age=60" },
+          headers: { "cache-control": "private, no-store" },
         });
       },
     },

@@ -4,7 +4,9 @@ import { useState } from "react";
 import { getEventsWithImpact, type ArtistSlug } from "../lib/server/queries";
 
 export const Route = createFileRoute("/events")({
-  validateSearch: (search: Record<string, unknown>): { artist?: ArtistSlug } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { artist?: ArtistSlug } => ({
     artist: search.artist === "artms" ? "artms" : undefined,
   }),
   loaderDeps: ({ search }) => ({ artist: search.artist ?? "triples" }),
@@ -17,7 +19,8 @@ function EventsPage() {
   const { artist } = Route.useSearch();
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
 
-  const artistName = data.artist?.name ?? (artist === "artms" ? "ARTMS" : "tripleS");
+  const artistName =
+    data.artist?.name ?? (artist === "artms" ? "ARTMS" : "tripleS");
   const memberById = new Map(data.members.map((m) => [m.id, m]));
   const categories = Array.from(
     new Set(data.events.map((e) => e.category)),
@@ -33,11 +36,12 @@ function EventsPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            {artistName} Milestones &amp; Sales Impact
+            {artistName} Milestones &amp; nearby releases
           </h1>
           <p className="text-sm text-zinc-400">
-            Git-curated real-world timeline linked directly to nearby indexed
-            COSMO sale rounds (−10d to +18d).
+            Curated milestones within 14 days before or 7 days after a release,
+            closest first. Member events require a matching card. Timing alone
+            cannot explain changes in demand.
           </p>
         </div>
 
@@ -74,6 +78,7 @@ function EventsPage() {
         {filtered.map((ev) => (
           <article
             key={ev.id}
+            id={ev.id}
             className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-5 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -125,9 +130,9 @@ function EventsPage() {
                       key={r.slug}
                       to="/rounds/$slug"
                       params={{ slug: r.slug }}
-                      className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 hover:border-sky-500/40 hover:text-sky-200"
+                      className="inline-flex max-w-full min-h-10 flex-wrap items-center gap-x-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 hover:border-sky-500/40 hover:text-sky-200"
                     >
-                      <span>{r.title}</span>
+                      <span className="min-w-0 break-words">{r.title}</span>
                       <span className="font-mono text-[10px] text-zinc-500">
                         {r.totalMints.toLocaleString()} mints
                       </span>

@@ -21,6 +21,7 @@ import {
 } from "./aggregate.js";
 import {
   ABSTRACT_ADDRESSES,
+  BASE_ADDRESSES,
   DEFAULT_ENDPOINTS,
   ERC721_TRANSFER_TOPIC,
   POLYGON_ADDRESSES,
@@ -221,7 +222,7 @@ async function fetchExactBlockTimestamps(
 }
 
 export interface TurboSyncTransfersOptions {
-  chain: "polygon" | "abstract";
+  chain: "polygon" | "abstract" | "base";
   fromBlock: number;
   toBlock: number;
   chunkSize?: number;
@@ -259,11 +260,11 @@ export async function turboSyncTransfersRpc(
     options.rpcUrl ??
     (chain === "polygon"
       ? DEFAULT_ENDPOINTS.polygonRpc
-      : DEFAULT_ENDPOINTS.abstractRpc);
+      : chain === "base" ? DEFAULT_ENDPOINTS.baseRpc : DEFAULT_ENDPOINTS.abstractRpc);
   const addressParam =
     chain === "polygon"
       ? [POLYGON_ADDRESSES.OBJEKT, POLYGON_ADDRESSES.OBJEKT_ARTMS]
-      : ABSTRACT_ADDRESSES.OBJEKT;
+      : chain === "base" ? BASE_ADDRESSES.OBJEKT : ABSTRACT_ADDRESSES.OBJEKT;
   const fetchFn = options.fetchImpl ?? fetch;
   const retryDelayMs = options.retryDelayMs ?? 600;
   const chunkSize = options.chunkSize ?? (chain === "polygon" ? 10_000 : 5_000);
@@ -339,6 +340,7 @@ export async function turboSyncTransfersRpc(
         const rows: RawTransferRow[] = [];
         for (const log of logs) {
           const bn = Number(BigInt(log.blockNumber));
+          if (!blockTsCache.has(bn) || bn < job.fromBlock || bn > job.toBlock) throw Error("Incomplete transfer range");
           rows.push({
             txHash: log.transactionHash.toLowerCase(),
             logIndex: Number(BigInt(log.logIndex)),
@@ -422,6 +424,8 @@ interface CatalogRow {
 export interface StreamingTradesOptions {
   dataRoot?: string;
   metadataDbPath?: string;
+  /** Keep unrounded averages when this snapshot will receive more legs. */
+  preserveRatePrecision?: boolean;
   tradesOutFile?: string;
   now?: string;
   /** Width of each chronological processing window in ms (default 7 days). */
@@ -813,7 +817,7 @@ export function aggregateTradesStreaming(
           tx_hash: string;
           log_index: number;
           token_id: number;
-          chain: "polygon" | "abstract";
+          chain: "polygon" | "abstract" | "base";
           block_number: number;
           transferred_at: string;
           from_addr: string;
@@ -1184,6 +1188,8 @@ export function aggregateTradesStreaming(
     }
 
     const round4 = (v: number) => Math.round(v * 10000) / 10000;
+    const average = (sum: number, n: number) =>
+      n === 0 ? 1 : options.preserveRatePrecision ? sum / n : round4(sum / n);
 
     // Emit compact batched SQL for D1
     const tradeLines: string[] = [
@@ -1198,9 +1204,9 @@ export function aggregateTradesStreaming(
 
     const colTuples: string[] = [];
     for (const col of colTradeMap.values()) {
-      const avgRate = col.tradedCount > 0 ? round4(col.rateSum / col.tradedCount) : 1;
+      const avgRate = average(col.rateSum, col.tradedCount);
       const scAvgRate =
-        col.sameClassLegs > 0 ? round4(col.sameClassRateSum / col.sameClassLegs) : 1;
+        average(col.sameClassRateSum, col.sameClassLegs);
       colTuples.push(
         `(${sqlStr(col.meta.slug)}, ${sqlStr(col.meta.collection_id)}, ${sqlStr(col.meta.artist_id)}, ${sqlStr(col.memberId)}, ${sqlStr(col.meta.raw_member)}, ${sqlStr(col.meta.season)}, ${sqlStr(col.meta.objekt_class)}, ${sqlStr(col.meta.collection_no)}, ${sqlStr(col.meta.on_offline)}, ${sqlStr(col.meta.image_url)}, ${sqlStr(col.meta.background_color)}, ${col.tradedCount}, ${col.tradeSessions}, ${col.directTransferCount}, ${col.traders.size}, ${col.premiumCount}, ${col.bulkCount}, ${col.premium2xCount}, ${col.premium3xCount}, ${avgRate}, ${round4(col.maxExchangeRate)}, ${col.sameClassLegs}, ${col.sameClassPremiumCount}, ${col.sameClassBulkCount}, ${col.sameClass2xCount}, ${col.sameClass3xCount}, ${scAvgRate}, ${col.cleanSolo2xCount}, ${col.cleanSolo3xCount}, ${col.overpayers.size}, ${col.sameEdition2xCount}, ${col.sameEdition3xCount}, ${col.sameEditionOverpayers.size}, ${sqlStr(col.firstTradeAt)}, ${sqlStr(col.lastTradeAt)}, ${sqlStr(now)})`,
       );
@@ -1266,9 +1272,9 @@ export function aggregateTradesStreaming(
       for (const a of artistMemberAccs) {
         const r = rankByMember.get(a.memberId);
         if (!r) continue;
-        const avgRate = a.tradedCount > 0 ? round4(a.rateSum / a.tradedCount) : 1;
+        const avgRate = average(a.rateSum, a.tradedCount);
         const scAvgRate =
-          a.sameClassLegs > 0 ? round4(a.sameClassRateSum / a.sameClassLegs) : 1;
+          average(a.sameClassRateSum, a.sameClassLegs);
         let topOverpayerCount = 0;
         for (const c of a.overpayerCounts.values()) {
           if (c > topOverpayerCount) topOverpayerCount = c;

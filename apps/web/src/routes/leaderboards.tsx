@@ -34,7 +34,7 @@ export const Route = createFileRoute("/leaderboards")({
     const latest =
       loaderData?.seasons?.[loaderData.seasons.length - 1]?.season ?? "Cream02";
     const title = `${name} COSMO Leaderboard Cutoffs (${latest}) — Objekt Stats`;
-    const desc = `Verified on-chain COSMO seasonal leaderboard cutoffs (Top 1 / Top 3 / Top 10 / Top 25 / Top 50) for ${name} Objekts and Grids across every season — compare whale competition vs. broad fanbase popularity.`;
+    const desc = `Explore estimated seasonal COSMO leaderboard cutoffs for ${name} Objekts and Grids. Compare the top 1, 3, 10, 25 and 50 collector wallets by member.`;
     return {
       meta: [
         { title },
@@ -492,7 +492,7 @@ function LeaderboardsPage() {
 
   const copySummary = async () => {
     const lines = [
-      `${artistName} ${selectedSeason} COSMO Leaderboard Cutoffs (${activeTierMeta.label})`,
+      `${artistName} ${selectedSeason} estimated COSMO leaderboard cutoffs (${activeTierMeta.label})`,
       ...boardEntries.map(
         (e) =>
           `${e.member.code.padEnd(4)} ${e.member.name.padEnd(10)} | Objekts: ${String(
@@ -636,18 +636,15 @@ function LeaderboardsPage() {
                 </>
               )}
               <span className="text-zinc-700">/</span>
-              <span>Polygon + Abstract On-Chain Verified</span>
+              <span>Unofficial estimates from on-chain activity</span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
               {artistName} COSMO Leaderboard Cutoffs
             </h1>
             <p className="text-sm leading-relaxed text-zinc-400">
-              Exact on-chain minimum <strong className="text-zinc-200">Objekts</strong>{" "}
-              and <strong className="text-zinc-200">Grids</strong> required to place
-              on every member&apos;s seasonal COSMO leaderboard &mdash; tracking
-              season-over-season inflation and contrasting{" "}
-              <strong className="text-zinc-200">whale competition</strong> against{" "}
-              <strong className="text-zinc-200">broad fanbase popularity</strong>.
+              Compare each member&apos;s estimated Objekt and Grid thresholds by season.
+              Coverage varies by season. Missing card information can lower the
+              estimate, and COSMO&apos;s official eligibility rules may differ.
             </p>
           </div>
 
@@ -883,7 +880,7 @@ function LeaderboardsPage() {
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Minimum seasonal Objekts &amp; Grids needed to finish in{" "}
+              Estimated seasonal Objekt and Grid thresholds for{" "}
               <span className="font-mono text-zinc-200">
                 {activeTierMeta.label}
               </span>
@@ -1044,8 +1041,9 @@ function LeaderboardsPage() {
             {activeTierMeta.label} minimum threshold
           </span>
           <span>
-            Grids = online SCO mints &bull; Objekts = purchased/scanned season
-            mints + paired Units (excl. free/Pass+/Spin)
+              The live estimate counts eligible digital mints and physical scans.
+              Paired Units credit both members. It excludes identified Pass+
+              distributions and probable Spin rewards. Counts do not measure purchases.
           </span>
         </div>
       </section>
@@ -1063,7 +1061,7 @@ function LeaderboardsPage() {
               <p className="text-xs text-zinc-400">
                 Track how hard each member&apos;s leaderboard has inflated
                 across seasons (dashed line = group average). Hover any season
-                to inspect exact cutoffs.
+                to inspect estimated cutoffs.
               </p>
             </div>
 
@@ -1473,8 +1471,8 @@ function LeaderboardsPage() {
               <span className="font-mono text-zinc-200">
                 {activeTierMeta.label}
               </span>{" "}
-              cutoffs, estimated minimum spend ($3.29/ea), Top-10 concentration,
-              and unique seasonal buyers.
+              cutoffs, illustrative value at $3.29 each, Top-10 concentration,
+              and distinct collector wallets.
             </p>
           </div>
 
@@ -1485,7 +1483,7 @@ function LeaderboardsPage() {
                 ["objekts", "Objekts"],
                 ["grids", "Grids"],
                 ["whaleShare", "Whale Share"],
-                ["collectors", "Unique Buyers"],
+                ["collectors", "Collector Wallets"],
                 ["divergence", "Whale vs Broad"],
                 ["memberOrder", isArtms ? "A1–A5" : "S1–S24"],
               ] as const
@@ -1520,7 +1518,7 @@ function LeaderboardsPage() {
                   {activeTierMeta.short} Grids
                 </th>
                 <th className="py-3 px-3 text-right">Top-10 Share</th>
-                <th className="py-3 px-3 text-right">Unique Buyers</th>
+                <th className="py-3 px-3 text-right">Collector Wallets</th>
                 <th className="py-3 pl-3 pr-5 text-right">
                   Top-10 vs Broad Rank
                 </th>

@@ -105,6 +105,20 @@ describe("computeSingleRoundMetrics", () => {
   });
 });
 
+it("uses distinct round wallets for the 150-wallet gate when member audiences overlap", () => {
+  const rounds = [149, 150].map((uniqueBuyers, i) => ({
+    slug: String(uniqueBuyers), artistId: "triples", startAt: `2026-01-0${i + 1}`,
+    uniqueBuyers, includeInPopularity: true,
+    memberMints: Array.from({ length: 6 }, (_, n) => ({
+      memberId: "s" + n, mintCount: 40, uniqueBuyers: 35,
+    })),
+  }));
+  const stats = computeArtistSeriesStats(rounds);
+  expect(stats.get("149")![0]!.rolling5Rank).toBeNull();
+  expect(stats.get("150")![0]!.rolling5Rank).not.toBeNull();
+  expect(stats.get("150")![0]!.rankDeltaPrev).toBeNull();
+});
+
 describe("computeArtistSeriesStats", () => {
   it("tracks rolling averages, excludes random packs from baselines, and flags surges/drops", () => {
     const makeRound = (

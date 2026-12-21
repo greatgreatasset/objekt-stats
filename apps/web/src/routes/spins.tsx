@@ -64,6 +64,9 @@ function SpinsPage() {
   const artistName = data.artist?.name ?? (isArtms ? "ARTMS" : "tripleS");
   const { analytics, availableSeasons, seasonFilter, notableSpins } = data;
   const { totals, pairedSummary } = analytics;
+  const walletCount = pairedSummary?.uniqueSpinners
+    ? `${pairedSummary.walletCountIsLowerBound ? "at least " : ""}${pairedSummary.uniqueSpinners.toLocaleString()} distinct wallet ${pairedSummary.uniqueSpinners === 1 ? "address" : "addresses"}`
+    : "wallet count unavailable";
 
   const sortedMembers = useMemo(() => {
     const copy = [...analytics.members];
@@ -157,7 +160,7 @@ function SpinsPage() {
               <span className="font-normal text-zinc-400">Spin Stats</span>
             </h1>
             <p className="text-sm text-zinc-400">
-              Objekts burned into COSMO Spin across Polygon &amp; Abstract —
+              Objekts sent to COSMO Spin across Polygon, Abstract and Base —
               member spin rates, blank vs. rare pull results, and low-supply
               cards sacrificed.
             </p>
@@ -214,7 +217,7 @@ function SpinsPage() {
               </span>
               <span className="text-xs text-zinc-500 tabular-nums">
                 {pairedSummary
-                  ? `${pairedSummary.blankCount.toLocaleString()} / ${pairedSummary.totalPairedSpins.toLocaleString()} paired`
+                  ? `${pairedSummary.blankCount.toLocaleString()} / ${pairedSummary.totalPairedSpins.toLocaleString()} settled`
                   : `~${totals.estBlankRatePct.toFixed(2)}% nothing`}
               </span>
             </div>
@@ -268,7 +271,7 @@ function SpinsPage() {
             </h2>
             <p className="text-xs text-zinc-400">
               {pairedSummary
-                ? `Verified across ${pairedSummary.totalPairedSpins.toLocaleString()} paired Abstract spins (${pairedSummary.uniqueSpinners.toLocaleString()} wallets) alongside all-time season drop tables.`
+                ? `The outcome sample covers ${pairedSummary.totalPairedSpins.toLocaleString()} settled Spins across seasons, including inferred blanks.`
                 : `Season-weighted breakdown across all ${totals.totalSpins.toLocaleString()} on-chain ${artistName} spins using COSMO drop tables.`}
             </p>
           </div>
@@ -402,12 +405,20 @@ function SpinsPage() {
           {pairedSummary && (
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
               <span>
-                Paired sample: {pairedSummary.totalPairedSpins.toLocaleString()}{" "}
-                spins across {pairedSummary.uniqueSpinners.toLocaleString()}{" "}
-                wallets ({pairedSummary.sampleStartAt?.slice(0, 10) ?? "recent"}{" "}
+                {pairedSummary.totalPairedSpins.toLocaleString()} settled Spins ·{" "}
+                {walletCount} ({pairedSummary.sampleStartAt?.slice(0, 10) ?? "recent"}{" "}
                 → {pairedSummary.sampleEndAt?.slice(0, 10) ?? "latest"})
               </span>
-              <span>Matched via wallet → SPIN + single-per-wallet mint ≤ 240s</span>
+              <span>
+                Probable rewards use a single mint to the same wallet within
+                90 seconds on Base. Older samples can use 240 seconds.
+              </span>
+              {pairedSummary.walletCountIsLowerBound && (
+                <span>
+                  Some earlier outcomes lack wallet records. Returning addresses
+                  may overlap.
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -820,8 +831,8 @@ function SpinsPage() {
               Recent Notable On-Chain Spin Results
             </h2>
             <p className="text-xs text-zinc-400">
-              Abstract spin transactions paired with their exact on-chain
-              outcome — Premier jackpots, Special pulls, and Blank whiffs.
+              Recent Spin inputs and their probable outcomes, including rare
+              pulls and inferred blanks.
             </p>
           </div>
 

@@ -237,6 +237,7 @@ export async function findAbstractOwner(
         },
         "latest",
       ]);
+      if (!/^0x0{24}[a-f0-9]{40}$/i.test(word)) throw Error("Invalid Abstract owner.");
       return addressOf(word);
     }),
   );
@@ -256,6 +257,19 @@ export function matchesMigration(
   logs: WalletTransferLog[],
   ids: number[],
 ) {
-  const held = holdings(address, logs);
+  const contracts = new Map<number, string>();
+  const held = new Set<number>();
+  for (const log of logs) {
+    if (log.from !== address && log.to !== address) return false;
+    if (log.from === address && !held.delete(log.tokenId)) return false;
+    if (log.to === address) {
+      if (held.has(log.tokenId)) return false;
+      held.add(log.tokenId);
+    }
+    if (log.chain !== "polygon") continue;
+    if (!log.contract || (contracts.has(log.tokenId) && contracts.get(log.tokenId) !== log.contract)) return false;
+    contracts.set(log.tokenId, log.contract);
+  }
+  if (!ids.length || new Set(ids).size !== ids.length) return false;
   return held.size === ids.length && ids.every((id) => held.has(id));
 }

@@ -35,7 +35,6 @@ import {
   DEFAULT_PRICING_RATES,
   analyzeWalletCost,
   apolloCollectionUrl,
-  makeApolloDropKey,
   shortenAddress,
   toApolloSlug,
   type ActivityCategory,
@@ -56,8 +55,10 @@ import type {
 import { fetchBaseHistory, findAbstractOwner, matchesMigration, type BaseHistory } from "../lib/base-history";
 import { WalletGravityPanel } from "../components/WalletGravityPanel";
 
+type WalletScope = "auto" | WalletTransferLog["chain"];
 export const Route = createFileRoute("/wallet")({
-  validateSearch: (search: Record<string, unknown>): { q?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { q?: string; chain?: WalletScope } => ({
+    chain: search.chain === "abstract" || search.chain === "base" || search.chain === "polygon" ? search.chain : undefined,
     q:
       typeof search.q === "string" && search.q.trim().length > 0
         ? search.q.trim()
@@ -95,6 +96,8 @@ interface LookupApiResponse {
   };
   polygon: {
     address: string | null;
+    candidate: string | null;
+    expected: number[];
     linkedAutomatically: boolean;
     loaded: boolean;
     fromCache: boolean;
@@ -105,7 +108,7 @@ interface LookupApiResponse {
   missingTokenIds: number[];
   unresolvedTokenIds: number[];
   members: WalletMemberInfo[];
-  curatedPrices: Record<string, number>;
+  curatedPrices: Record<string, number | null>;
   apolloDrops?: Record<string, ApolloDropProvenance>;
   apolloCollections?: Record<string, ApolloCollectionStats>;
   error?: string;
@@ -139,6 +142,7 @@ interface ResolveTokensResponse {
 
 type CategoryFilter =
   | "all"
+  | "unpriced"
   | "shop_mint"
   | "cosmo_talk_pass"
   | "physical_scan"
@@ -183,7 +187,7 @@ function explorerAddressUrl(chain: WalletTransferLog["chain"], address: string):
 
 // Read public logs directly when the shared Worker RPC quota is exhausted.
 // Client results stay in this tab and are never written to the shared archive.
-async function refreshBase(data: LookupApiResponse): Promise<LookupApiResponse> {
+async function refreshBase(data: LookupApiResponse, scope: WalletScope): Promise<LookupApiResponse> {
   let base: BaseHistory;
   try {
     base = await fetchBaseHistory(data.identity.address, data.base);
@@ -195,14 +199,15 @@ async function refreshBase(data: LookupApiResponse): Promise<LookupApiResponse> 
     throw new Error("Could not verify Base transfers. Please retry the lookup.");
   }
   const ids = base.openingTokenIds;
-  if (data.identity.inputType === "address" && !ids.length && !base.logs.length) {
-    return {
-      ...data, base: null, needsBaseRefresh: false,
-      polygon: { ...data.polygon, address: data.identity.address, loaded: false },
-    };
+  if (scope === "auto" && data.identity.inputType === "address" && !ids.length && !base.logs.length) {
+    const response = await fetch("/api/wallet/lookup?chain=abstract&q=" + data.identity.address);
+    if (!response.ok) throw Error("Could not check Abstract history. Please retry.");
+    const direct = await response.json() as LookupApiResponse;
+    if (direct.abstract.address) return direct;
+    return { ...direct, polygon: { ...direct.polygon, address: data.identity.address, loaded: false } };
   }
   let history = data;
-  if (ids.length && !data.abstract.address) {
+  if (scope === "auto" && ids.length && !data.abstract.address) {
     try {
       const old = await findAbstractOwner(ids, "https://api.mainnet.abs.xyz");
       if (old) {
@@ -217,7 +222,7 @@ async function refreshBase(data: LookupApiResponse): Promise<LookupApiResponse> 
     }
   }
   const warnings = [...history.warnings];
-  if (!history.abstract.address && !data.base) {
+  if (scope === "auto" && !history.abstract.address && !data.base) {
     warnings.push(ids.length
       ? "Base holdings are verified, but earlier wallet history could not be linked. Spend only includes Base activity."
       : "No Objekts migrated to this address. For earlier activity, search your previous wallet address.");
@@ -235,7 +240,10 @@ async function refreshBase(data: LookupApiResponse): Promise<LookupApiResponse> 
 }
 
 function WalletCostPage() {
-  const { q: urlQuery } = Route.useSearch();
+  const { q: urlQuery, chain: scope = "auto" } = Route.useSearch();
+  const [searchScope, setSearchScope] = useState<WalletScope>(scope);
+  const [retryIds, setRetryIds] = useState<number[]>([]);
+  const requested = useRef(new Set<number>());
   const navigate = useNavigate();
 
   const [inputValue, setInputValue] = useState(urlQuery ?? "");
@@ -278,7 +286,7 @@ function WalletCostPage() {
   }>({ active: false, resolved: 0, total: 0 });
 
   const [memberInfoList, setMemberInfoList] = useState<WalletMemberInfo[]>([]);
-  const [curatedPrices, setCuratedPrices] = useState<Map<string, number>>(
+  const [curatedPrices, setCuratedPrices] = useState<Map<string, number | null>>(
     () => new Map(),
   );
   const [apolloDrops, setApolloDrops] = useState<
@@ -312,49 +320,33 @@ function WalletCostPage() {
   const enrichApolloTargets = useCallback(
     async (runId: number, metas: WalletTokenMetadata[]) => {
       if (metas.length === 0) return;
-      const targets: Array<{
-        apolloSlug: string;
-        dropKey: string;
-        artistId: string;
-        season: string;
-        collectionNo: string;
-        objektClass: string;
-        onOffline: "online" | "offline";
-      }> = [];
+      const tokenIds: number[] = [];
 
       for (const m of metas) {
+        if (apolloEnrichedSlugsRef.current.size >= 180) break;
         if (!m.season || !m.memberName || !m.collectionNo) continue;
         const apolloSlug = toApolloSlug(m.season, m.memberName, m.collectionNo);
         if (apolloEnrichedSlugsRef.current.has(apolloSlug)) continue;
         apolloEnrichedSlugsRef.current.add(apolloSlug);
-        targets.push({
-          apolloSlug,
-          dropKey: makeApolloDropKey(m.artistId, m.season, m.collectionNo),
-          artistId: m.artistId,
-          season: m.season,
-          collectionNo: m.collectionNo,
-          objektClass: m.objektClass,
-          onOffline: m.onOffline,
-        });
-        // Cap per-session live enrichment politely (cached collections already arrived on lookup)
-        if (apolloEnrichedSlugsRef.current.size >= 180) break;
+        tokenIds.push(m.tokenId);
       }
 
-      if (targets.length === 0) return;
+      if (tokenIds.length === 0) return;
 
       // Send sequentially in gentle chunks of 15 to be respectful to apollo.cafe
-      for (let i = 0; i < targets.length; i += 15) {
+      for (let i = 0; i < tokenIds.length; i += 15) {
         if (activeRunIdRef.current !== runId) return;
-        const chunk = targets.slice(i, i + 15);
+        const chunk = tokenIds.slice(i, i + 15);
         try {
           const res = await fetch("/api/wallet/apollo-enrich", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ targets: chunk }),
+            body: JSON.stringify({ tokenIds: chunk }),
           });
           if (activeRunIdRef.current !== runId) return;
           if (res.ok) {
             const payload = (await res.json()) as ApolloEnrichApiResponse;
+            if (activeRunIdRef.current !== runId) return;
             const colEntries = Object.entries(payload.collections ?? {});
             if (colEntries.length > 0) {
               setApolloCollections((prev) => {
@@ -382,18 +374,23 @@ function WalletCostPage() {
 
   const resolveTokenQueue = useCallback(
     async (runId: number, candidateIds: number[]) => {
-      const fresh = candidateIds.filter(
-        (id) => !resolvedTokensRef.current.has(id) && !inFlightMetaRef.current.has(id),
+      const fresh = [...new Set(candidateIds)].filter(
+        (id) =>
+          !resolvedTokensRef.current.has(id) &&
+          !inFlightMetaRef.current.has(id),
       );
       if (fresh.length === 0) return;
 
       for (const id of fresh) inFlightMetaRef.current.add(id);
 
-      setMetaProgress((prev) => ({
+      for (const id of fresh) requested.current.add(id);
+      setMetaProgress({
         active: true,
-        resolved: prev.resolved,
-        total: prev.total + fresh.length,
-      }));
+        resolved: [...requested.current].filter((id) =>
+          resolvedTokensRef.current.has(id),
+        ).length,
+        total: requested.current.size,
+      });
 
       // Split into chunks of 30 (safe under Cloudflare Workers 50-subrequest cap)
       const chunks: number[][] = [];
@@ -406,23 +403,31 @@ function WalletCostPage() {
       const worker = async () => {
         while (cursor < chunks.length) {
           if (activeRunIdRef.current !== runId) return;
-          const batch = chunks[cursor++]!;
-          try {
-            const res = await fetch("/api/wallet/resolve-tokens", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ tokenIds: batch }),
-            });
+          const original = chunks[cursor++]!;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt)
+              await new Promise((resolve) =>
+                setTimeout(resolve, 500 * attempt),
+              );
             if (activeRunIdRef.current !== runId) return;
-            if (res.ok) {
+            const batch = original.filter(
+              (id) => !resolvedTokensRef.current.has(id),
+            );
+            if (!batch.length) break;
+            try {
+              const res = await fetch("/api/wallet/resolve-tokens", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ tokenIds: batch }),
+              });
+              if (!res.ok) continue;
               const data = (await res.json()) as ResolveTokensResponse;
-              const entries = Object.values(data.resolved ?? {});
+              if (activeRunIdRef.current !== runId) return;
+              const entries = Object.values(data.resolved ?? {}).filter((m) =>
+                batch.includes(m.tokenId),
+              );
               for (const m of entries) resolvedTokensRef.current.add(m.tokenId);
-              for (const mid of data.missingIds ?? []) {
-                resolvedTokensRef.current.add(mid);
-              }
-
-              if (entries.length > 0) {
+              if (entries.length) {
                 setMetadataMap((prev) => {
                   const next = new Map(prev);
                   for (const m of entries) next.set(m.tokenId, m);
@@ -430,31 +435,31 @@ function WalletCostPage() {
                 });
                 void enrichApolloTargets(runId, entries);
               }
-              setMetaProgress((prev) => ({
-                ...prev,
-                resolved: Math.min(prev.total, prev.resolved + batch.length),
-              }));
-            } else {
-              setMetaProgress((prev) => ({
-                ...prev,
-                resolved: Math.min(prev.total, prev.resolved + batch.length),
-              }));
+              if (entries.length === batch.length) break;
+            } catch {
+              /* retry only the IDs still missing */
             }
-          } catch {
-            if (activeRunIdRef.current !== runId) return;
-            setMetaProgress((prev) => ({
-              ...prev,
-              resolved: Math.min(prev.total, prev.resolved + batch.length),
-            }));
-          } finally {
-            for (const id of batch) inFlightMetaRef.current.delete(id);
           }
+          if (activeRunIdRef.current !== runId) return;
+          for (const id of original) inFlightMetaRef.current.delete(id);
+          const outstanding = [...requested.current].filter(
+            (id) => !resolvedTokensRef.current.has(id),
+          );
+          setRetryIds(outstanding);
+          setMetaProgress({
+            active: !!inFlightMetaRef.current.size,
+            total: requested.current.size,
+            resolved: requested.current.size - outstanding.length,
+          });
         }
       };
 
       await Promise.all([worker(), worker(), worker()]);
 
-      if (activeRunIdRef.current === runId && inFlightMetaRef.current.size === 0) {
+      if (
+        activeRunIdRef.current === runId &&
+        inFlightMetaRef.current.size === 0
+      ) {
         setMetaProgress((prev) => ({ ...prev, active: false }));
       }
     },
@@ -468,6 +473,8 @@ function WalletCostPage() {
 
       const runId = ++activeRunIdRef.current;
       resolvedTokensRef.current = new Set();
+      requested.current = new Set();
+      setRetryIds([]);
       inFlightMetaRef.current = new Set();
       apolloEnrichedSlugsRef.current = new Set();
 
@@ -501,7 +508,7 @@ function WalletCostPage() {
 
       try {
         const res = await fetch(
-          `/api/wallet/lookup?q=${encodeURIComponent(clean)}`,
+          `/api/wallet/lookup?q=${encodeURIComponent(clean)}&chain=${scope}`,
         );
         let data = (await res.json()) as LookupApiResponse;
         if (activeRunIdRef.current !== runId) return;
@@ -513,7 +520,7 @@ function WalletCostPage() {
         }
 
         if (data.needsBaseRefresh) {
-          data = await refreshBase(data);
+          data = await refreshBase(data, scope);
           if (activeRunIdRef.current !== runId) return;
         }
         setIdentity(data.identity);
@@ -545,25 +552,20 @@ function WalletCostPage() {
           initialMeta.set(m.tokenId, m);
           resolvedTokensRef.current.add(m.tokenId);
         }
-        for (const mid of data.missingTokenIds ?? []) {
-          resolvedTokensRef.current.add(mid);
-        }
         setMetadataMap(initialMeta);
         setLoadingLookup(false);
-
-        // Politely enrich any uncached held/recent collections with Apollo supply & priceStats in background
-        if (initialMeta.size > 0) {
-          void enrichApolloTargets(runId, Array.from(initialMeta.values()));
-        }
+        if (initialMeta.size) void enrichApolloTargets(runId, [...initialMeta.values()]);
 
         // Kick off progressive token resolution for Abstract + cached Polygon tokens immediately
-        const initialUnresolved = data.unresolvedTokenIds ?? [];
+        const initialUnresolved = [...data.unresolvedTokenIds, ...data.missingTokenIds];
         if (initialUnresolved.length > 0) {
           void resolveTokenQueue(runId, initialUnresolved);
         }
 
         // Kick off progressive Polygon pre-migration archive loading if needed
-        if (data.polygon.address && !data.polygon.loaded) {
+        const target = data.polygon.candidate ?? data.polygon.address;
+        if (target && !data.polygon.loaded) {
+          const staged: PolygonEraResponse[] = [];
           const eras = data.polygon.eras ?? [];
           setPolygonProgress({
             active: true,
@@ -592,7 +594,7 @@ function WalletCostPage() {
                   method: "POST",
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify({
-                    polygonAddress: data.polygon.address,
+                    polygonAddress: target,
                     eraIndex: era.index,
                   }),
                 });
@@ -600,30 +602,11 @@ function WalletCostPage() {
 
                 if (polyRes.ok) {
                   const eraData = (await polyRes.json()) as PolygonEraResponse;
+                  if (activeRunIdRef.current !== runId) return;
+                  if (eraData.eraIndex !== era.index || !Array.isArray(eraData.logs)) throw Error("Invalid Polygon era");
                   eraOk = true;
                   completedEras++;
-
-                  if (eraData.logs.length > 0) {
-                    setPolygonLogs((prev) => [...prev, ...eraData.logs]);
-                  }
-                  const foundMeta = Object.values(eraData.metadata ?? {});
-                  if (foundMeta.length > 0) {
-                    for (const m of foundMeta) {
-                      resolvedTokensRef.current.add(m.tokenId);
-                    }
-                    setMetadataMap((prev) => {
-                      const next = new Map(prev);
-                      for (const m of foundMeta) next.set(m.tokenId, m);
-                      return next;
-                    });
-                    void enrichApolloTargets(runId, foundMeta);
-                  }
-                  for (const mid of eraData.missingTokenIds ?? []) {
-                    resolvedTokensRef.current.add(mid);
-                  }
-                  if ((eraData.unresolvedTokenIds ?? []).length > 0) {
-                    void resolveTokenQueue(runId, eraData.unresolvedTokenIds);
-                  }
+                  staged.push(eraData);
                 } else if (attempt === 2) {
                   const errJson = (await polyRes
                     .json()
@@ -649,7 +632,26 @@ function WalletCostPage() {
           }
 
           if (activeRunIdRef.current === runId) {
-            const fullyLoaded = completedEras === eras.length && !anyEraError;
+            const logs = staged.flatMap(e => e.logs);
+            let fullyLoaded = completedEras === eras.length && !anyEraError;
+            if (fullyLoaded && data.polygon.candidate && !matchesMigration(target, logs, data.polygon.expected)) {
+              fullyLoaded = false;
+              anyEraError = "Conflicting or incomplete migration evidence. Polygon history excluded.";
+            }
+            if (fullyLoaded || !data.polygon.candidate) {
+              setPolygonAddress(target);
+              setPolygonAutoLinked(!!data.polygon.candidate);
+              setPolygonLogs(logs);
+              const entries = staged.flatMap(e => Object.values(e.metadata));
+              for (const m of entries) resolvedTokensRef.current.add(m.tokenId);
+              setMetadataMap(prev => {
+                const next = new Map(prev);
+                for (const m of entries) next.set(m.tokenId, m);
+                return next;
+              });
+              void enrichApolloTargets(runId, entries);
+              void resolveTokenQueue(runId, staged.flatMap(e => [...e.unresolvedTokenIds, ...e.missingTokenIds]));
+            }
             setPolygonLoaded(fullyLoaded);
             setPolygonProgress({
               active: false,
@@ -680,25 +682,26 @@ function WalletCostPage() {
         setLoadingLookup(false);
       }
     },
-    [resolveTokenQueue, enrichApolloTargets],
+    [resolveTokenQueue, enrichApolloTargets, scope],
   );
 
   // Automatically execute lookup whenever URL ?q=... changes
   useEffect(() => {
     if (urlQuery) {
+      setSearchScope(scope);
       setInputValue(urlQuery);
       void runSearch(urlQuery);
     }
-  }, [urlQuery, runSearch]);
+  }, [urlQuery, runSearch, scope]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = inputValue.trim();
     if (!clean) return;
-    if (clean === urlQuery) {
+    if (clean === urlQuery && scope === searchScope) {
       void runSearch(clean);
     } else {
-      void navigate({ to: "/wallet", search: { q: clean } });
+      void navigate({ to: "/wallet", search: { q: clean, chain: searchScope === 'auto' ? undefined : searchScope } });
     }
   };
 
@@ -725,6 +728,7 @@ function WalletCostPage() {
     );
     return analyzeWalletCost({
       userAddresses: addresses,
+      addressByChain: { base: base?.address ?? null, abstract: abstractAddress, polygon: polygonAddress },
       logs: [...polygonLogs, ...abstractLogs, ...(base?.logs ?? [])],
       baseOpeningTokenIds: base?.openingTokenIds,
       metadataByTokenId: metadataMap,
@@ -796,6 +800,7 @@ function WalletCostPage() {
     if (!analysis) {
       return {
         all: 0,
+        unpriced: 0,
         shop_mint: 0,
         cosmo_talk_pass: 0,
         physical_scan: 0,
@@ -809,6 +814,7 @@ function WalletCostPage() {
     }
     const counts = {
       all: 0,
+      unpriced: 0,
       shop_mint: 0,
       cosmo_talk_pass: 0,
       physical_scan: 0,
@@ -972,6 +978,13 @@ function WalletCostPage() {
                 className="w-full rounded-xl border border-zinc-700/80 bg-zinc-950/90 py-2.5 pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:border-sky-500/70 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
             </div>
+            <select aria-label="Chains to search" className="rounded-xl bg-zinc-900 p-2 text-sm"
+              value={searchScope} onChange={event => setSearchScope(event.target.value as WalletScope)}>
+              <option value="auto">Verified links</option>
+              <option value="base">Base address only</option>
+              <option value="abstract">Abstract address only</option>
+              <option value="polygon">Polygon address only</option>
+            </select>
             <button
               type="submit"
               disabled={loadingLookup || !inputValue.trim()}
@@ -1015,7 +1028,7 @@ function WalletCostPage() {
           <FeatureInfoCard
             icon={<RefreshCw className="h-4 w-4 text-emerald-400" />}
             title="Spins, Rewards & Trades Isolated"
-            body="COSMO Spin replacements arrive as 0x0 mints 10–60s after sending to the Spin address. We pair every Spin, Welcome (100Z), Grid Special Class (2xxZ), and reciprocal user-to-user swap at $0.00 new cash so totals aren't inflated."
+            body="We estimate Base Spin rewards by matching a single eligible mint within 90 seconds to the same artist and wallet. Matched rewards, Welcome cards, Grid rewards, and reciprocal swaps add no new cash to the estimate."
           />
           <FeatureInfoCard
             icon={<Coins className="h-4 w-4 text-amber-400" />}
@@ -1161,7 +1174,7 @@ function WalletCostPage() {
                       {polygonProgress.active
                         ? `Scanning Polygon pre-migration archive (${polygonProgress.doneEras}/${polygonProgress.totalEras}): ${polygonProgress.currentLabel}`
                         : metaProgress.active
-                          ? `Resolving Objekt metadata (${metaProgress.resolved.toLocaleString()} / ${metaProgress.total.toLocaleString()}) — caching permanently...`
+                          ? `Resolving Objekt metadata (${metaProgress.resolved.toLocaleString()} / ${metaProgress.total.toLocaleString()}) resolved`
                           : "Polygon archive sync warning"}
                     </span>
                   </div>
@@ -1184,7 +1197,7 @@ function WalletCostPage() {
                 {polygonProgress.error && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-amber-300">
                     <span>
-                      Note: Polygon archive had a partial timeout ({polygonProgress.error}).
+                      Polygon archive incomplete. {polygonProgress.error}
                       Retry to include earlier purchases.
                     </span>
                     <button
@@ -1205,6 +1218,27 @@ function WalletCostPage() {
               <p key={message} role="status" className="text-sm text-amber-300">{message}</p>
             ))}
 
+            {categoryCounts.unpriced > 0 && (
+              <p className="text-xs text-amber-300">{categoryCounts.unpriced} unpriced transactions excluded from spending. See Unpriced in Activity.</p>
+            )}
+            {!metaProgress.active && retryIds.length > 0 && (
+              <button className="text-amber-300 underline" onClick={() => void resolveTokenQueue(activeRunIdRef.current, retryIds)}>
+                Retry {retryIds.length.toLocaleString()} missing {retryIds.length === 1 ? "record" : "records"} · partial estimate
+              </button>
+            )}
+            <div className="grid gap-2 sm:grid-cols-3">
+              {(["base", "abstract", "polygon"] as const).map(chain => {
+                const logs = chain === "base" ? base?.logs : chain === "abstract" ? abstractLogs : polygonLogs;
+                if (!logs?.length) return null;
+                const missing = new Set(logs.filter(log => !metadataMap.has(log.tokenId)).map(log => log.tokenId));
+                const spend = analysis.activities.reduce((sum, a) => sum + (a.chain === chain ? a.cashCostUsd : 0), 0);
+                return <div key={chain} className="rounded-lg bg-zinc-900 p-3 text-xs text-zinc-300">
+                  <strong className="capitalize">{chain}</strong> · ${spend.toFixed(2)} estimated<br />
+                  Activity {logs[0]!.timestamp.slice(0,10)} – {logs.at(-1)!.timestamp.slice(0,10)} UTC<br />
+                  {missing.size} missing records{chain === "polygon" ? " · some dates interpolated" : ""}
+                </div>;
+              })}
+            </div>
             {/* Chain coverage pills */}
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400">
               {base && (
@@ -2177,7 +2211,6 @@ function WalletCostPage() {
             baseAddress={base?.address ?? null}
             abstractAddress={abstractAddress}
             polygonAddress={polygonAddress}
-            nickname={identity.nickname}
           />
 
           {/* Complete Transaction & Activity Ledger */}
@@ -2235,7 +2268,8 @@ function WalletCostPage() {
                 {(
                   [
                     ["all", "All Activity", categoryCounts.all],
-                    ["shop_mint", "Paid Mints", categoryCounts.shop_mint],
+                    ["shop_mint", "Estimated purchases", categoryCounts.shop_mint],
+                    ["unpriced", "Unpriced", categoryCounts.unpriced],
                     [
                       "cosmo_talk_pass",
                       "Talk Pass+",
@@ -2365,6 +2399,12 @@ function RateField({
 
 function categoryMeta(cat: ActivityCategory) {
   switch (cat) {
+    case "unpriced":
+      return {
+        label: "Unpriced",
+        badgeClass: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
+        icon: <Package className="h-3.5 w-3.5 text-zinc-400" />,
+      };
     case "shop_mint":
       return {
         label: "Shop Mint",

@@ -1,3 +1,4 @@
+import { correlateEventsForMemberRound } from "@objekt-stats/stats";
 import { Link } from "@tanstack/react-router";
 import {
   Calendar,
@@ -15,6 +16,13 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import {
+  expectedFullRosterSize,
+  filterRoundsByRosterScope,
+  fullRosterLabel,
+  isFullRosterRound,
+  type RosterScope,
+} from "../lib/roster-scope";
 
 export interface TrendChartRound {
   slug: string;
@@ -50,6 +58,8 @@ export interface TrendChartMember {
 
 export interface TrendChartEvent {
   id: string;
+  endDate?: string | null;
+  memberIds?: string[];
   eventDate: string;
   category: string;
   title: string;
@@ -188,6 +198,8 @@ export function TrendChart({
   singleMemberMode = false,
   selectedIds: controlledSelectedIds,
   onSelectedIdsChange,
+  rosterScope: controlledRosterScope,
+  onRosterScopeChange,
   onRangeChange,
 }: {
   rounds: TrendChartRound[];
@@ -197,17 +209,52 @@ export function TrendChart({
   singleMemberMode?: boolean;
   selectedIds?: string[];
   onSelectedIdsChange?: (ids: string[]) => void;
+  rosterScope?: RosterScope;
+  onRosterScopeChange?: (scope: RosterScope) => void;
   onRangeChange?: (range: {
     startIdx: number;
     endIdx: number;
     isZoomed: boolean;
   }) => void;
 }) {
+  const fullRosterSize = expectedFullRosterSize(artistId);
+  const fullRosterTag = fullRosterLabel(artistId);
+  const fullRosterCount = useMemo(
+    () =>
+      rounds.filter((r) => isFullRosterRound(r.participatingMembers, artistId))
+        .length,
+    [rounds, artistId],
+  );
+  const hasPartialRounds =
+    fullRosterCount >= 2 && fullRosterCount < rounds.length;
+
+  const [internalRosterScope, setInternalRosterScope] =
+    useState<RosterScope>("full");
+  const rosterScope: RosterScope = hasPartialRounds
+    ? (controlledRosterScope ?? internalRosterScope)
+    : "all";
+  const setRosterScope = useCallback(
+    (next: RosterScope) => {
+      if (onRosterScopeChange) {
+        onRosterScopeChange(next);
+      } else {
+        setInternalRosterScope(next);
+      }
+    },
+    [onRosterScopeChange],
+  );
+
+  const activeRounds = useMemo(
+    () => filterRoundsByRosterScope(rounds, artistId, rosterScope),
+    [rounds, artistId, rosterScope],
+  );
+
   const [metric, setMetric] = useState<MetricKind>("buyers");
   const [scale, setScale] = useState<ScaleKind>("rank");
   const [smoothing, setSmoothing] = useState<SmoothWindow>(() =>
-    rounds.length >= 25 ? 5 : 1,
+    activeRounds.length >= 25 ? 5 : 1,
   );
+  const [showTable, setShowTable] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
 
   const [internalSelectedIds, setInternalSelectedIds] = useState<string[]>(() =>
@@ -228,7 +275,7 @@ export function TrendChart({
   );
 
   const [range, setRange] = useState<{ startIdx: number; endIdx: number }>(() =>
-    defaultRangeForRounds(rounds),
+    defaultRangeForRounds(activeRounds),
   );
   const [hoveredGlobalIdx, setHoveredGlobalIdx] = useState<number | null>(null);
   const [pinnedGlobalIdx, setPinnedGlobalIdx] = useState<number | null>(null);
@@ -273,25 +320,11 @@ export function TrendChart({
     return () => window.removeEventListener("resize", update);
   }, []);
 
-  // Reset range, selection, and pins cleanly when artist or dataset changes
+  // Reset range, selection, and pins cleanly when artist, dataset, or roster scope changes
   const datasetKey = `${artistId}:${rounds.length}:${rounds[0]?.slug ?? ""}:${rounds[rounds.length - 1]?.slug ?? ""}`;
   const prevDatasetKeyRef = useRef(datasetKey);
-  useEffect(() => {
-    if (prevDatasetKeyRef.current !== datasetKey) {
-      prevDatasetKeyRef.current = datasetKey;
-      const nextRange = defaultRangeForRounds(rounds);
-      setRange(nextRange);
-      setSmoothing(rounds.length >= 25 ? 5 : 1);
-      setHoveredGlobalIdx(null);
-      setPinnedGlobalIdx(null);
-      setBrushState(null);
-      if (!controlledSelectedIds) {
-        setInternalSelectedIds(
-          defaultSelectedForMembers(members, artistId, singleMemberMode),
-        );
-      }
-    }
-  }, [datasetKey, rounds, members, artistId, singleMemberMode, controlledSelectedIds]);
+  const prevRosterScopeRef = useRef<RosterScope>(rosterScope);
+  const lastPresetIdRef = useRef<RangePresetId | null>(null);
 
   // Press Escape to unpin tooltip or cancel brush
   useEffect(() => {
@@ -306,7 +339,7 @@ export function TrendChart({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pinnedGlobalIdx, brushState]);
 
-  const totalRounds = rounds.length;
+  const totalRounds = activeRounds.length;
   const safeStart = Math.max(
     0,
     Math.min(Math.max(0, totalRounds - 2), range.startIdx),
@@ -333,8 +366,8 @@ export function TrendChart({
   }, [pinnedGlobalIdx, safeStart, safeEnd]);
 
   const roundIdxBySlug = useMemo(
-    () => new Map(rounds.map((r, i) => [r.slug, i])),
-    [rounds],
+    () => new Map(activeRounds.map((r, i) => [r.slug, i])),
+    [activeRounds],
   );
 
   // Dynamic season spans (ordered newest-first for the dropdown)
@@ -343,7 +376,7 @@ export function TrendChart({
       string,
       { season: string; startIdx: number; endIdx: number; count: number }
     >();
-    rounds.forEach((r, i) => {
+    activeRounds.forEach((r, i) => {
       const prev = map.get(r.season);
       if (!prev) {
         map.set(r.season, {
@@ -358,7 +391,7 @@ export function TrendChart({
       }
     });
     return Array.from(map.values()).reverse();
-  }, [rounds]);
+  }, [activeRounds]);
 
   const activeSeasonName = useMemo(() => {
     const exact = seasons.find(
@@ -381,9 +414,9 @@ export function TrendChart({
               : id === "1y"
                 ? "1Y"
                 : "All",
-      range: computePresetRange(rounds, id),
+      range: computePresetRange(activeRounds, id),
     }));
-  }, [rounds]);
+  }, [activeRounds]);
 
   const activePresetId = useMemo<RangePresetId | null>(() => {
     if (!isZoomed) return "all";
@@ -399,6 +432,53 @@ export function TrendChart({
     }
     return null;
   }, [isZoomed, presetRanges, safeStart, safeEnd]);
+
+  useEffect(() => {
+    if (prevDatasetKeyRef.current !== datasetKey) {
+      prevDatasetKeyRef.current = datasetKey;
+      prevRosterScopeRef.current = rosterScope;
+      const nextRange = defaultRangeForRounds(activeRounds);
+      setRange(nextRange);
+      setSmoothing(activeRounds.length >= 25 ? 5 : 1);
+      setHoveredGlobalIdx(null);
+      setPinnedGlobalIdx(null);
+      setBrushState(null);
+      if (!controlledRosterScope) {
+        setInternalRosterScope("full");
+      }
+      if (!controlledSelectedIds) {
+        setInternalSelectedIds(
+          defaultSelectedForMembers(members, artistId, singleMemberMode),
+        );
+      }
+      return;
+    }
+
+    if (prevRosterScopeRef.current !== rosterScope) {
+      prevRosterScopeRef.current = rosterScope;
+      const preserved = lastPresetIdRef.current;
+      const nextRange =
+        (preserved ? computePresetRange(activeRounds, preserved) : null) ??
+        defaultRangeForRounds(activeRounds);
+      setRange(nextRange);
+      setHoveredGlobalIdx(null);
+      setPinnedGlobalIdx(null);
+      setBrushState(null);
+      return;
+    }
+
+    lastPresetIdRef.current = activePresetId;
+  }, [
+    datasetKey,
+    rosterScope,
+    activeRounds,
+    activePresetId,
+    members,
+    artistId,
+    singleMemberMode,
+    controlledSelectedIds,
+    controlledRosterScope,
+  ]);
 
   const selectedMembers = useMemo(
     () =>
@@ -471,11 +551,19 @@ export function TrendChart({
       map.set(m.id, { allPoints, byGlobalIdx, visiblePoints });
     }
     return map;
-  }, [selectedMembers, roundIdxBySlug, metric, scale, smoothing, safeStart, safeEnd]);
+  }, [
+    selectedMembers,
+    roundIdxBySlug,
+    metric,
+    scale,
+    smoothing,
+    safeStart,
+    safeEnd,
+  ]);
 
   const visibleRounds = useMemo(
-    () => rounds.slice(safeStart, safeEnd + 1),
-    [rounds, safeStart, safeEnd],
+    () => activeRounds.slice(safeStart, safeEnd + 1),
+    [activeRounds, safeStart, safeEnd],
   );
 
   // Y-axis scale bounds
@@ -541,7 +629,7 @@ export function TrendChart({
     };
   }, [scale, artistId, visibleRounds, memberSeriesMap]);
 
-  if (rounds.length < 2) {
+  if (activeRounds.length < 2) {
     return null;
   }
 
@@ -574,13 +662,16 @@ export function TrendChart({
       }
       inRangeEventPositions.push({ ...ev, pos });
     }
-    inRangeEventPositions.sort((a, b) => a.eventDate.localeCompare(b.eventDate));
+    inRangeEventPositions.sort((a, b) =>
+      a.eventDate.localeCompare(b.eventDate),
+    );
   }
   const hasVisibleEventPins = showEvents && inRangeEventPositions.length > 0;
 
   // True 1:1 CSS pixel geometry
   const isCompact = containerWidth < 640;
-  const showDirectLabels = !singleMemberMode && containerWidth >= 720 && selectedMembers.length > 0;
+  const showDirectLabels =
+    !singleMemberMode && containerWidth >= 720 && selectedMembers.length > 0;
   const W = Math.max(320, containerWidth);
   const denseSeries = !singleMemberMode && selectedMembers.length > 12;
   const H = singleMemberMode
@@ -593,8 +684,8 @@ export function TrendChart({
         ? Math.min(560, 420 + (selectedMembers.length - 12) * 12)
         : 420;
   const padL = 54;
-  const padR = showDirectLabels ? 148 : 22;
-  const padT = hasVisibleEventPins ? 30 : 20;
+  const padR = showDirectLabels ? 170 : 22;
+  const padT = hasVisibleEventPins ? 40 : showDirectLabels ? 34 : 20;
   const padB = 52;
   const plotW = Math.max(120, W - padL - padR);
   const plotH = Math.max(120, H - padT - padB);
@@ -607,7 +698,10 @@ export function TrendChart({
     if (visCount <= 1) return 0;
     const clamped = Math.max(padL, Math.min(padL + plotW, localX));
     const ratio = (clamped - padL) / plotW;
-    return Math.max(0, Math.min(visCount - 1, Math.round(ratio * (visCount - 1))));
+    return Math.max(
+      0,
+      Math.min(visCount - 1, Math.round(ratio * (visCount - 1))),
+    );
   };
 
   const yForValue = (val: number) => {
@@ -634,24 +728,31 @@ export function TrendChart({
     const last = seasonBands[seasonBands.length - 1];
     const halfStep = visCount > 1 ? plotW / (visCount - 1) / 2 : 0;
     const xLeft = i === 0 ? padL : xForVisibleIdx(i) - halfStep;
-    const xRight = i === visCount - 1 ? padL + plotW : xForVisibleIdx(i) + halfStep;
+    const xRight =
+      i === visCount - 1 ? padL + plotW : xForVisibleIdx(i) + halfStep;
     if (!last || last.season !== s) {
-      seasonBands.push({ season: s, x1: xLeft, x2: xRight, idx: seasonBands.length });
+      seasonBands.push({
+        season: s,
+        x1: xLeft,
+        x2: xRight,
+        idx: seasonBands.length,
+      });
     } else {
       last.x2 = xRight;
     }
   }
 
   // Project in-range event pins onto SVG X coordinates when Events overlay is enabled
-  const visibleEventPins: Array<TrendChartEvent & { x: number }> = hasVisibleEventPins
-    ? inRangeEventPositions.map((ev) => ({
-        id: ev.id,
-        eventDate: ev.eventDate,
-        category: ev.category,
-        title: ev.title,
-        x: padL + (ev.pos / Math.max(1, visCount - 1)) * plotW,
-      }))
-    : [];
+  const visibleEventPins: Array<TrendChartEvent & { x: number }> =
+    hasVisibleEventPins
+      ? inRangeEventPositions.map((ev) => ({
+          id: ev.id,
+          eventDate: ev.eventDate,
+          category: ev.category,
+          title: ev.title,
+          x: padL + (ev.pos / Math.max(1, visCount - 1)) * plotW,
+        }))
+      : [];
 
   // Non-overlapping direct end-of-line labels on right margin
   const directLabels: Array<{
@@ -661,6 +762,7 @@ export function TrendChart({
     labelY: number;
     endX: number;
     valueText: string;
+    tooltipText: string;
   }> = [];
 
   if (showDirectLabels) {
@@ -668,6 +770,7 @@ export function TrendChart({
       const series = memberSeriesMap.get(m.id);
       if (!series || series.visiblePoints.length === 0) continue;
       const lastPt = series.visiblePoints[series.visiblePoints.length - 1]!;
+      const lastRound = activeRounds[lastPt.globalIdx];
       const y = yForValue(lastPt.plotVal);
       const x = xForVisibleIdx(lastPt.globalIdx - safeStart);
       const valueText =
@@ -676,6 +779,18 @@ export function TrendChart({
             ? `#${lastPt.plotVal}`
             : `#${lastPt.plotVal.toFixed(1)}`
           : `${lastPt.plotVal.toFixed(2)}×`;
+      const lastDateText = lastRound ? formatShortDate(lastRound.startAt) : "";
+      const rosterCount = lastRound?.participatingMembers ?? fullRosterSize;
+      const rawMetricLabel =
+        metric === "buyers" ? "Unique Buyers" : "Total Mints";
+      const rawPointText =
+        scale === "rank"
+          ? `#${lastPt.rawVal}/${rosterCount}`
+          : `${lastPt.rawVal.toFixed(2)}×`;
+      const tooltipText =
+        smoothing > 1
+          ? `${m.name}: ${valueText} (${smoothing}-round moving avg ${rawMetricLabel} ${scale === "rank" ? "rank" : "index"} as of ${lastDateText}; latest round ${rawPointText})`
+          : `${m.name}: ${valueText} ${rawMetricLabel} ${scale === "rank" ? `rank (out of ${rosterCount})` : "index"} on ${lastDateText}`;
       directLabels.push({
         member: m,
         color: memberColorMap.get(m.id) ?? m.hexColor,
@@ -683,11 +798,12 @@ export function TrendChart({
         labelY: y,
         endX: x,
         valueText,
+        tooltipText,
       });
     }
     // Sort top-to-bottom and relax collisions (tighten gap slightly when showing 16–24 labels)
     directLabels.sort((a, b) => a.rawY - b.rawY);
-    const minY = padT + 8;
+    const minY = padT + 9;
     const maxY = padT + plotH - 4;
     const maxFittingGap =
       directLabels.length > 1
@@ -724,7 +840,7 @@ export function TrendChart({
     const step = Math.ceil((visCount - 1) / (maxXLabels - 1));
     for (let i = 0; i < visCount; i += step) xTickIndices.push(i);
     const lastTick = xTickIndices[xTickIndices.length - 1]!;
-    if (visCount - 1 - lastTick >= Math.ceil(step * 0.45)) {
+    if (xForVisibleIdx(visCount - 1) - xForVisibleIdx(lastTick) >= 132) {
       xTickIndices.push(visCount - 1);
     } else if (xTickIndices.length > 1) {
       xTickIndices[xTickIndices.length - 1] = visCount - 1;
@@ -738,7 +854,7 @@ export function TrendChart({
       ? pinnedGlobalIdx
       : hoveredGlobalIdx;
   const activeRound =
-    activeGlobalIdx !== null ? rounds[activeGlobalIdx] ?? null : null;
+    activeGlobalIdx !== null ? (activeRounds[activeGlobalIdx] ?? null) : null;
   const activeVisIdx =
     activeGlobalIdx !== null &&
     activeGlobalIdx >= safeStart &&
@@ -750,7 +866,9 @@ export function TrendChart({
     activeGlobalIdx !== null && activeRound !== null
       ? selectedMembers
           .map((m) => {
-            const pt = memberSeriesMap.get(m.id)?.byGlobalIdx.get(activeGlobalIdx);
+            const pt = memberSeriesMap
+              .get(m.id)
+              ?.byGlobalIdx.get(activeGlobalIdx);
             if (!pt) return null;
             return {
               member: m,
@@ -767,16 +885,19 @@ export function TrendChart({
       : [];
 
   // Nearby curated events for the active hovered/pinned round
-  const activeNearbyEvents =
-    activeRound !== null
-      ? events.filter((ev) => {
-          const diffDays = Math.abs(
-            (parseDateMs(ev.eventDate) - parseDateMs(activeRound.startAt)) /
-              DAY_MS,
-          );
-          return diffDays <= 4;
-        })
-      : [];
+  const activeNearbyEvents = activeRound
+    ? correlateEventsForMemberRound(
+        activeRound.startAt,
+        artistId,
+        activeEntries.map((e) => e.member.id),
+        events.map((e) => ({
+          ...e,
+          artistId,
+          summary: "",
+          members: e.memberIds ?? [],
+        })),
+      ).map((m) => m.event)
+    : [];
 
   // Show dots directly on curves only when zoomed in enough that dots won't blob together
   const showPointMarkers =
@@ -788,7 +909,12 @@ export function TrendChart({
     const rect = e.currentTarget.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
-    if (localX < padL - 8 || localX > padL + plotW + 8 || localY < padT - 8 || localY > padT + plotH + 12) {
+    if (
+      localX < padL - 8 ||
+      localX > padL + plotW + 8 ||
+      localY < padT - 8 ||
+      localY > padT + plotH + 12
+    ) {
       return;
     }
     const visIdx = visIdxFromPlotX(localX);
@@ -810,11 +936,10 @@ export function TrendChart({
     if (brushState) {
       const visIdx = visIdxFromPlotX(localX);
       const movedEnough =
-        brushState.active || Math.abs(e.clientX - brushState.anchorClientX) >= 7;
+        brushState.active ||
+        Math.abs(e.clientX - brushState.anchorClientX) >= 7;
       setBrushState((prev) =>
-        prev
-          ? { ...prev, currentVisIdx: visIdx, active: movedEnough }
-          : null,
+        prev ? { ...prev, currentVisIdx: visIdx, active: movedEnough } : null,
       );
       return;
     }
@@ -911,7 +1036,10 @@ export function TrendChart({
     } else if (scrubberDrag.kind === "left") {
       const nextStart = Math.max(
         0,
-        Math.min(scrubberDrag.originEnd - 1, scrubberDrag.originStart + deltaIdx),
+        Math.min(
+          scrubberDrag.originEnd - 1,
+          scrubberDrag.originStart + deltaIdx,
+        ),
       );
       setRange({ startIdx: nextStart, endIdx: scrubberDrag.originEnd });
     } else if (scrubberDrag.kind === "right") {
@@ -972,7 +1100,9 @@ export function TrendChart({
       : Math.max(8, crosshairX - 18 - tooltipW);
   const estTooltipH = Math.min(
     360,
-    122 + Math.min(activeEntries.length, 8) * 28 + (activeNearbyEvents.length > 0 ? 36 : 0),
+    122 +
+      Math.min(activeEntries.length, 8) * 28 +
+      (activeNearbyEvents.length > 0 ? 36 : 0),
   );
   const tooltipTop = Math.max(
     8,
@@ -993,7 +1123,33 @@ export function TrendChart({
   const startRoundDate = visibleRounds[0]?.startAt.slice(0, 10) ?? "";
   const endRoundDate =
     visibleRounds[visibleRounds.length - 1]?.startAt.slice(0, 10) ?? "";
+  const endRoundShortDate = endRoundDate ? formatShortDate(endRoundDate) : "";
 
+  const directLabelHeaderMetric =
+    scale === "rank"
+      ? smoothing > 1
+        ? `${smoothing}R AVG`
+        : "RANK"
+      : smoothing > 1
+        ? `${smoothing}R IDX`
+        : "INDEX";
+
+  const inspectionIndex =
+    activeVisIdx === null ? safeStart : safeStart + activeVisIdx;
+  const inspected = activeRounds[inspectionIndex]!;
+  const inspectLabel =
+    inspected.title +
+    " · " +
+    inspected.startAt.slice(0, 10) +
+    " · " +
+    selectedMembers
+      .map((m) => {
+        const point = memberSeriesMap
+          .get(m.id)
+          ?.byGlobalIdx.get(inspectionIndex);
+        return m.name + " " + (point ? String(point.rawVal) : "no data");
+      })
+      .join(", ");
   const chartTitle =
     scale === "rank"
       ? metric === "buyers"
@@ -1008,18 +1164,44 @@ export function TrendChart({
       {/* Header Row: Title + Metric / Scale / Smoothing Controls */}
       <div className="flex flex-col gap-3 border-b border-zinc-800/90 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
         <div className="space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-white">{chartTitle}</h2>
             {smoothing > 1 && (
               <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-xs font-medium text-sky-300">
                 {smoothing}-Round Moving Avg
               </span>
             )}
+            {hasPartialRounds && rosterScope === "full" && (
+              <span
+                className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-xs font-medium text-emerald-300"
+                title={`Filtered to full ${fullRosterSize}-member drops (${fullRosterCount} rounds) so ranks #1–#${fullRosterSize} are directly comparable`}
+              >
+                {fullRosterTag} Only
+              </span>
+            )}
+            {hasPartialRounds && rosterScope === "all" && scale === "rank" && (
+              <span
+                className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-xs font-medium text-amber-300"
+                title={`Includes partial-roster sub-unit drops (fewer than ${fullRosterSize} members) whose raw ranks cannot be directly compared to full-group rounds`}
+              >
+                Incl. Sub-Units
+              </span>
+            )}
           </div>
-          <p className="text-xs text-zinc-400">
+          <p
+            className={`text-xs ${
+              hasPartialRounds && rosterScope === "all" && scale === "rank"
+                ? "text-amber-200/85"
+                : "text-zinc-400"
+            }`}
+          >
             {scale === "rank"
-              ? "Higher is better (#1 at top). Hover to inspect exact round stats · Drag horizontally on chart to zoom."
-              : "1.00× equals the round average across participating members. Hover to inspect · Drag to zoom."}
+              ? hasPartialRounds && rosterScope === "all"
+                ? `Includes partial-roster / sub-unit drops (2–${fullRosterSize} members) — raw ranks aren't comparable across roster sizes. Switch to ${fullRosterTag} Only or Rel. Index for fair averages.`
+                : hasPartialRounds
+                  ? `Full-roster (${fullRosterTag}) drops only — #1 at top. Tap a point for details or drag to zoom.`
+                  : "Higher is better (#1 at top). Tap a point for details or drag to zoom."
+              : `1.00× equals the round average across participating members${hasPartialRounds && rosterScope === "full" ? ` (${fullRosterTag} drops only)` : ""}. Tap for details or drag to zoom.`}
           </p>
         </div>
 
@@ -1032,6 +1214,7 @@ export function TrendChart({
           >
             <button
               type="button"
+              aria-pressed={metric === "buyers"}
               onClick={() => setMetric("buyers")}
               className={`rounded-[4px] px-2.5 py-1.5 font-medium transition-colors ${
                 metric === "buyers"
@@ -1043,6 +1226,7 @@ export function TrendChart({
             </button>
             <button
               type="button"
+              aria-pressed={metric === "mints"}
               onClick={() => setMetric("mints")}
               className={`rounded-[4px] px-2.5 py-1.5 font-medium transition-colors ${
                 metric === "mints"
@@ -1062,6 +1246,7 @@ export function TrendChart({
           >
             <button
               type="button"
+              aria-pressed={scale === "rank"}
               onClick={() => setScale("rank")}
               className={`rounded-[4px] px-2.5 py-1.5 font-medium transition-colors ${
                 scale === "rank"
@@ -1073,6 +1258,7 @@ export function TrendChart({
             </button>
             <button
               type="button"
+              aria-pressed={scale === "index"}
               onClick={() => setScale("index")}
               className={`rounded-[4px] px-2.5 py-1.5 font-medium transition-colors ${
                 scale === "index"
@@ -1101,6 +1287,7 @@ export function TrendChart({
               <button
                 key={win}
                 type="button"
+                aria-pressed={smoothing === win}
                 onClick={() => setSmoothing(win)}
                 className={`rounded-[4px] px-2.5 py-1.5 font-medium transition-colors ${
                   smoothing === win
@@ -1117,6 +1304,7 @@ export function TrendChart({
           {events.length > 0 && (
             <button
               type="button"
+              aria-pressed={showEvents}
               onClick={() => setShowEvents((v) => !v)}
               title={
                 inRangeEventPositions.length > 0
@@ -1159,6 +1347,7 @@ export function TrendChart({
               return (
                 <button
                   key={p.id}
+                  aria-pressed={active}
                   type="button"
                   disabled={disabled}
                   onClick={() => {
@@ -1222,6 +1411,41 @@ export function TrendChart({
                 ))}
               </select>
             </label>
+          )}
+
+          {/* Full-Roster vs All Drops Switch */}
+          {hasPartialRounds && (
+            <div
+              className="inline-flex rounded-md border border-zinc-800 bg-[#0c0c0e] p-0.5 text-xs"
+              role="group"
+              aria-label="Roster scope filter"
+              title={`Filter to full ${fullRosterSize}-member drops (${fullRosterCount} rounds) for apples-to-apples #1–#${fullRosterSize} ranks, or include partial-roster sub-unit drops (${rounds.length} total rounds)`}
+            >
+              <button
+                type="button"
+                aria-pressed={rosterScope === "full"}
+                onClick={() => setRosterScope("full")}
+                className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                  rosterScope === "full"
+                    ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-inset ring-emerald-400/40"
+                    : "text-zinc-300 hover:bg-zinc-800/70 hover:text-white"
+                }`}
+              >
+                {fullRosterTag} Only
+              </button>
+              <button
+                type="button"
+                aria-pressed={rosterScope === "all"}
+                onClick={() => setRosterScope("all")}
+                className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+                  rosterScope === "all"
+                    ? "bg-amber-500/20 text-amber-200 ring-1 ring-inset ring-amber-400/40"
+                    : "text-zinc-300 hover:bg-zinc-800/70 hover:text-white"
+                }`}
+              >
+                All Drops
+              </button>
+            </div>
           )}
         </div>
 
@@ -1287,7 +1511,8 @@ export function TrendChart({
                 type="button"
                 onClick={() => applyMemberPreset("all")}
                 className={`rounded border px-2.5 py-0.5 font-medium transition-colors ${
-                  selectedMembers.length === members.length && members.length > 0
+                  selectedMembers.length === members.length &&
+                  members.length > 0
                     ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
                     : "border-zinc-700/80 bg-[#0c0c0e] text-zinc-200 hover:border-zinc-500 hover:text-white"
                 }`}
@@ -1315,6 +1540,7 @@ export function TrendChart({
               return (
                 <button
                   key={m.id}
+                  aria-pressed={active}
                   type="button"
                   onClick={() => toggleMember(m.id)}
                   onDoubleClick={() => soloMember(m.id)}
@@ -1366,9 +1592,40 @@ export function TrendChart({
               width={W}
               height={H}
               viewBox={`0 0 ${W} ${H}`}
-              className="block w-full select-none touch-none cursor-crosshair"
-              role="img"
-              aria-label="Member popularity trajectory chart"
+              className="block w-full select-none touch-pan-y cursor-crosshair"
+              tabIndex={0}
+              role="slider"
+              aria-label={chartTitle + " by release"}
+              aria-valuemin={safeStart + 1}
+              aria-valuemax={safeEnd + 1}
+              aria-valuenow={inspectionIndex + 1}
+              aria-valuetext={inspectLabel}
+              onFocus={(e) => {
+                if (e.currentTarget.matches(":focus-visible"))
+                  setPinnedGlobalIdx(inspectionIndex);
+              }}
+              onKeyDown={(e) => {
+                const delta = (
+                  {
+                    ArrowLeft: -1,
+                    ArrowDown: -1,
+                    ArrowRight: 1,
+                    ArrowUp: 1,
+                    PageDown: -5,
+                    PageUp: 5,
+                    Home: safeStart - inspectionIndex,
+                    End: safeEnd - inspectionIndex,
+                  } as Record<string, number>
+                )[e.key];
+                if (typeof delta !== "number") return;
+                e.preventDefault();
+                setPinnedGlobalIdx(
+                  Math.min(
+                    safeEnd,
+                    Math.max(safeStart, inspectionIndex + delta),
+                  ),
+                );
+              }}
               onPointerDown={handlePlotPointerDown}
               onPointerMove={handlePlotPointerMove}
               onPointerUp={handlePlotPointerUp}
@@ -1421,7 +1678,8 @@ export function TrendChart({
               {/* Horizontal Gridlines & Crisp 12px Y-Axis Labels */}
               {yTicks.map((tick) => {
                 const y = yForValue(tick);
-                const isAvgLine = scale === "index" && Math.abs(tick - 1.0) < 0.01;
+                const isAvgLine =
+                  scale === "index" && Math.abs(tick - 1.0) < 0.01;
                 return (
                   <g key={tick}>
                     <line
@@ -1439,7 +1697,11 @@ export function TrendChart({
                       textAnchor="end"
                       fill={isAvgLine ? "#f4f4f5" : "#d4d4d8"}
                       fontSize={12}
-                      fontWeight={isAvgLine || (scale === "rank" && tick === 1) ? 600 : 400}
+                      fontWeight={
+                        isAvgLine || (scale === "rank" && tick === 1)
+                          ? 600
+                          : 400
+                      }
                       fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                     >
                       {scale === "rank" ? `#${tick}` : `${tick.toFixed(2)}×`}
@@ -1574,7 +1836,9 @@ export function TrendChart({
                     ? 1
                     : denseSeries
                       ? 0.8
-                      : selectedMembers.length > 4 && visCount > 80 && smoothing === 1
+                      : selectedMembers.length > 4 &&
+                          visCount > 80 &&
+                          smoothing === 1
                         ? 0.86
                         : 0.96;
 
@@ -1645,9 +1909,56 @@ export function TrendChart({
                 })}
 
               {/* Direct End-of-Line Member Labels (Right Margin) */}
+              {showDirectLabels && directLabels.length > 0 && (
+                <g>
+                  <title>
+                    {`End-of-chart values as of ${endRoundShortDate || endRoundDate} (${
+                      smoothing > 1
+                        ? `${smoothing}-round trailing moving average`
+                        : "single-round"
+                    } ${metric === "buyers" ? "Unique Buyers" : "Total Mints"} ${
+                      scale === "rank" ? "rank" : "relative index"
+                    }${
+                      hasPartialRounds
+                        ? rosterScope === "full"
+                          ? `, ${fullRosterTag} drops only`
+                          : ", all drops incl. sub-units"
+                        : ""
+                    }). Hover a name to isolate their line.`}
+                  </title>
+                  <text
+                    x={padL + plotW + 10}
+                    y={padT - 10}
+                    fill="#a1a1aa"
+                    fontSize={10}
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {endRoundShortDate || "END"}
+                  </text>
+                  <text
+                    x={W - 4}
+                    y={padT - 10}
+                    textAnchor="end"
+                    fill={smoothing > 1 ? "#7dd3fc" : "#d4d4d8"}
+                    fontSize={10}
+                    fontWeight={600}
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  >
+                    {directLabelHeaderMetric}
+                  </text>
+                  <line
+                    x1={padL + plotW + 10}
+                    x2={W - 4}
+                    y1={padT - 4}
+                    y2={padT - 4}
+                    stroke="#27272a"
+                    strokeWidth={1}
+                  />
+                </g>
+              )}
               {directLabels.map((lbl) => {
-                const isDimmed =
-                  focusedMemberId !== null && focusedMemberId !== lbl.member.id;
+                const isFocused = focusedMemberId === lbl.member.id;
+                const isDimmed = focusedMemberId !== null && !isFocused;
                 const labelStartX = padL + plotW + 10;
                 const compactLabel = directLabels.length > 14;
                 const swatchSize = compactLabel ? 7 : 8;
@@ -1658,15 +1969,29 @@ export function TrendChart({
                     className="cursor-pointer"
                     onMouseEnter={() => setFocusedMemberId(lbl.member.id)}
                     onMouseLeave={() => setFocusedMemberId(null)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      soloMember(lbl.member.id);
+                    }}
                   >
+                    <title>{lbl.tooltipText}</title>
+                    <rect
+                      x={labelStartX - 3}
+                      y={lbl.labelY - 8}
+                      width={W - labelStartX + 1}
+                      height={16}
+                      rx={3}
+                      fill="#ffffff"
+                      fillOpacity={isFocused ? 0.07 : 0}
+                    />
                     <line
                       x1={Math.min(lbl.endX + 4, padL + plotW + 2)}
                       y1={lbl.rawY}
                       x2={labelStartX - 3}
                       y2={lbl.labelY}
                       stroke={lbl.color}
-                      strokeOpacity={0.5}
-                      strokeWidth={1}
+                      strokeOpacity={isFocused ? 0.95 : 0.5}
+                      strokeWidth={isFocused ? 1.5 : 1}
                     />
                     <rect
                       x={labelStartX}
@@ -1681,7 +2006,7 @@ export function TrendChart({
                       y={lbl.labelY + 3.5}
                       fill="#f4f4f5"
                       fontSize={compactLabel ? 11 : 12}
-                      fontWeight={focusedMemberId === lbl.member.id ? 700 : 500}
+                      fontWeight={isFocused ? 700 : 500}
                     >
                       {lbl.member.name}
                     </text>
@@ -1689,7 +2014,7 @@ export function TrendChart({
                       x={W - 4}
                       y={lbl.labelY + 3.5}
                       textAnchor="end"
-                      fill="#a1a1aa"
+                      fill={isFocused ? "#f4f4f5" : "#a1a1aa"}
                       fontSize={compactLabel ? 10.5 : 11}
                       fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                     >
@@ -1747,21 +2072,23 @@ export function TrendChart({
           )}
 
           {/* Live Drag-Zoom Pill */}
-          {brushState?.active && visibleRounds[brushLoIdx] && visibleRounds[brushHiIdx] && (
-            <div
-              className="pointer-events-none absolute top-2 z-20 -translate-x-1/2 rounded-md border border-sky-400/60 bg-[#101824]/95 px-3 py-1 font-mono text-xs font-medium text-sky-100 shadow-lg whitespace-nowrap"
-              style={{
-                left: Math.max(
-                  110,
-                  Math.min(W - 110, (brushX1 + brushX2) / 2),
-                ),
-              }}
-            >
-              {visibleRounds[brushLoIdx]!.startAt.slice(0, 10)} →{" "}
-              {visibleRounds[brushHiIdx]!.startAt.slice(0, 10)} ·{" "}
-              {brushSpanCount} {brushSpanCount === 1 ? "round" : "rounds"}
-            </div>
-          )}
+          {brushState?.active &&
+            visibleRounds[brushLoIdx] &&
+            visibleRounds[brushHiIdx] && (
+              <div
+                className="pointer-events-none absolute top-2 z-20 -translate-x-1/2 rounded-md border border-sky-400/60 bg-[#101824]/95 px-3 py-1 font-mono text-xs font-medium text-sky-100 shadow-lg whitespace-nowrap"
+                style={{
+                  left: Math.max(
+                    110,
+                    Math.min(W - 110, (brushX1 + brushX2) / 2),
+                  ),
+                }}
+              >
+                {visibleRounds[brushLoIdx]!.startAt.slice(0, 10)} →{" "}
+                {visibleRounds[brushHiIdx]!.startAt.slice(0, 10)} ·{" "}
+                {brushSpanCount} {brushSpanCount === 1 ? "round" : "rounds"}
+              </div>
+            )}
 
           {/* Floating High-Contrast Cursor-Anchored Tooltip (Desktop / Tablet) */}
           {canFloatTooltip && activeRound && activeEntries.length > 0 && (
@@ -1784,6 +2111,7 @@ export function TrendChart({
                 metric={metric}
                 scale={scale}
                 smoothing={smoothing}
+                fullRosterSize={fullRosterSize}
                 pinned={pinnedGlobalIdx !== null}
                 onUnpin={() => setPinnedGlobalIdx(null)}
               />
@@ -1801,6 +2129,7 @@ export function TrendChart({
               metric={metric}
               scale={scale}
               smoothing={smoothing}
+              fullRosterSize={fullRosterSize}
               pinned={pinnedGlobalIdx !== null}
               onUnpin={() => setPinnedGlobalIdx(null)}
             />
@@ -1810,11 +2139,14 @@ export function TrendChart({
         {/* Full-Career Interactive Range Scrubber Bar */}
         {showScrubber && selectedMembers.length > 0 && (
           <div className="mt-2 select-none">
-            <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1" style={{ paddingLeft: scrubPadL, paddingRight: scrubPadR }}>
-              <span>Full timeline scrubber — drag window to pan or pull edges to resize</span>
+            <div
+              className="flex items-center justify-between text-[11px] text-zinc-400 mb-1"
+              style={{ paddingLeft: scrubPadL, paddingRight: scrubPadR }}
+            >
+              <span>Drag the window to pan or adjust the range below.</span>
               <span className="font-mono text-zinc-400 hidden sm:inline">
-                {rounds[0]!.startAt.slice(0, 7)} –{" "}
-                {rounds[totalRounds - 1]!.startAt.slice(0, 7)}
+                {activeRounds[0]!.startAt.slice(0, 7)} –{" "}
+                {activeRounds[totalRounds - 1]!.startAt.slice(0, 7)}
               </span>
             </div>
             <svg
@@ -1847,7 +2179,7 @@ export function TrendChart({
                 const color = memberColorMap.get(m.id) ?? m.hexColor;
                 const fullMaxRank = Math.max(
                   artistId === "artms" ? 5 : 24,
-                  ...rounds.map((r) => r.participatingMembers),
+                  ...activeRounds.map((r) => r.participatingMembers),
                 );
                 const d = series.allPoints
                   .map((p, i) => {
@@ -1856,8 +2188,7 @@ export function TrendChart({
                       scale === "rank"
                         ? (Math.max(1, Math.min(fullMaxRank, p.plotVal)) - 1) /
                           Math.max(1, fullMaxRank - 1)
-                        : 1 -
-                          Math.max(0, Math.min(2.2, p.plotVal)) / 2.2;
+                        : 1 - Math.max(0, Math.min(2.2, p.plotVal)) / 2.2;
                     const y = 8 + norm * (scrubH - 16);
                     return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
                   })
@@ -1973,6 +2304,135 @@ export function TrendChart({
           </div>
         )}
 
+        {selectedMembers.length > 0 && (
+          <div className="mt-3 space-y-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+            <p>
+              Use the arrow keys on the chart to inspect a release. Home and End
+              jump to the edges. Escape clears the pin.
+            </p>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              {(["Start", "End"] as const).map((label) => {
+                const first = label === "Start";
+                const value = first ? safeStart : safeEnd;
+                const date = activeRounds[value]!.startAt.slice(0, 10);
+                return (
+                  <label
+                    key={label}
+                    className="flex min-w-0 flex-1 basis-36 items-center gap-2"
+                  >
+                    <span>
+                      {label}
+                      <span className="block font-mono text-zinc-200">
+                        {date}
+                      </span>
+                    </span>
+                    <input
+                      type="range"
+                      className="h-9 min-w-0 flex-1 accent-[var(--accent)]"
+                      aria-label={label + " of chart range"}
+                      min={first ? 0 : safeStart + 1}
+                      max={first ? safeEnd - 1 : totalRounds - 1}
+                      value={value}
+                      aria-valuetext={date + " " + activeRounds[value]!.title}
+                      onChange={(e) => {
+                        const n = e.currentTarget.valueAsNumber;
+                        setPinnedGlobalIdx(null);
+                        setHoveredGlobalIdx(null);
+                        setRange(
+                          first
+                            ? { startIdx: n, endIdx: safeEnd }
+                            : { startIdx: safeStart, endIdx: n },
+                        );
+                      }}
+                    />
+                  </label>
+                );
+              })}
+              <button
+                type="button"
+                aria-expanded={showTable}
+                onClick={() => setShowTable((v) => !v)}
+                className="min-h-10 rounded-md border border-zinc-700 px-3 text-zinc-200 hover:bg-zinc-800"
+              >
+                {showTable ? "Hide" : "Show"} chart data
+              </button>
+            </div>
+            {showTable && (
+              <div
+                className="max-h-80 overflow-auto rounded-md border border-zinc-800"
+                tabIndex={0}
+                role="region"
+                aria-label="Chart data"
+              >
+                <table className="w-full text-left text-xs tabular-nums">
+                  <caption className="px-3 py-2 text-left">
+                    {chartTitle} ·{" "}
+                    {smoothing === 1
+                      ? "Per release"
+                      : smoothing +
+                        "-release average with raw values in parentheses"}
+                  </caption>
+                  <thead className="sticky top-0 bg-zinc-900">
+                    <tr>
+                      <th scope="col" className="px-3 py-2">
+                        Release
+                      </th>
+                      {selectedMembers.map((m) => (
+                        <th
+                          scope="col"
+                          key={m.id}
+                          className="px-3 py-2 text-right text-zinc-200"
+                        >
+                          {m.name}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleRounds.map((r, i) => (
+                      <tr key={r.slug} className="border-t border-zinc-800">
+                        <th
+                          scope="row"
+                          className="min-w-40 px-3 py-2 font-normal"
+                        >
+                          <Link
+                            to="/rounds/$slug"
+                            params={{ slug: r.slug }}
+                            className="text-zinc-200 hover:underline"
+                          >
+                            {r.title}
+                          </Link>
+                          <div>{r.startAt.slice(0, 10)}</div>
+                        </th>
+                        {selectedMembers.map((m) => {
+                          const pt = memberSeriesMap
+                            .get(m.id)
+                            ?.byGlobalIdx.get(safeStart + i);
+                          return (
+                            <td
+                              key={m.id}
+                              className="whitespace-nowrap px-3 py-2 text-right"
+                            >
+                              {pt
+                                ? smoothing === 1
+                                  ? pt.rawVal
+                                  : pt.plotVal.toFixed(2) +
+                                    " (" +
+                                    pt.rawVal +
+                                    ")"
+                                : "—"}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Active Event Milestones Strip (only shown when Events overlay is toggled ON) */}
         {showEvents && (
           <div className="mt-3 rounded-md border border-amber-500/20 bg-amber-500/[0.04] px-3 py-2">
@@ -2010,8 +2470,9 @@ export function TrendChart({
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
                 <span className="inline-flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-amber-400/80" />
-                  No curated milestones in this date window ({startRoundDate} →{" "}
-                  {endRoundDate}).
+                  No curated milestones in this date window ({
+                    startRoundDate
+                  } → {endRoundDate}).
                 </span>
                 {isZoomed && (
                   <button
@@ -2041,6 +2502,7 @@ function TooltipContent({
   metric,
   scale,
   smoothing,
+  fullRosterSize,
   pinned,
   onUnpin,
 }: {
@@ -2054,10 +2516,12 @@ function TooltipContent({
   metric: MetricKind;
   scale: ScaleKind;
   smoothing: SmoothWindow;
+  fullRosterSize: number;
   pinned: boolean;
   onUnpin: () => void;
 }) {
   const classTag = formatCompactClass(round.objektClass);
+  const isPartialRoster = round.participatingMembers < fullRosterSize;
 
   return (
     <div className="space-y-2.5">
@@ -2094,6 +2558,15 @@ function TooltipContent({
               {round.totalMints.toLocaleString()}
             </span>{" "}
             mints
+            {isPartialRoster && (
+              <>
+                {" "}
+                ·{" "}
+                <span className="text-amber-300">
+                  {round.participatingMembers}/{fullRosterSize} members
+                </span>
+              </>
+            )}
           </p>
         </div>
 
@@ -2180,6 +2653,11 @@ function TooltipContent({
                   </td>
                   <td className="py-1.5 px-2 text-right font-mono text-sm font-bold text-white tabular-nums whitespace-nowrap">
                     {primaryDisplay}
+                    {scale === "rank" && isPartialRoster && (
+                      <span className="font-normal text-xs text-zinc-400">
+                        /{round.participatingMembers}
+                      </span>
+                    )}
                   </td>
                   {smoothing > 1 && (
                     <td className="py-1.5 px-1.5 text-right font-mono text-xs font-medium text-sky-300 tabular-nums whitespace-nowrap">

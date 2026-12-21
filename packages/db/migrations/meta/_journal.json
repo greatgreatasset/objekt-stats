@@ -120,6 +120,76 @@
       "when": 1796516156178,
       "tag": "0016_gorgeous_gravity",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797394700507,
+      "tag": "0017_live_event_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797537103930,
+      "tag": "0018_spin_reward_lookup",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797537225917,
+      "tag": "0019_spin_input_season",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797537998567,
+      "tag": "0020_ignored_mint_archives",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797539401620,
+      "tag": "0021_tracked_archives",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797540152665,
+      "tag": "0022_archive_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797739675876,
+      "tag": "0023_release_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1797754206048,
+      "tag": "0024_schedule_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797776615827,
+      "tag": "0025_secondary_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797818276384,
+      "tag": "0026_spin_wallets_and_fair_retries",
+      "breakpoints": true
     }
   ]
 }

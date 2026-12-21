@@ -31,48 +31,60 @@ export async function loadWalletHistory(
   identity: CosmoIdentity,
   rpc: string,
   snapshots: R2Bucket,
+  scope: "auto" | "base" | "abstract" | "polygon" = "auto",
 ): Promise<History> {
   const { address } = identity;
-  const key = "wallet-history/v1/" + address + ".json";
+  const direct = async () => {
+    const result = await fetchAbstractWalletLogs(address, rpc);
+    return {
+      base: null,
+      abstract: result.logs.length ? { address, ...result } : null,
+    };
+  };
+  if (scope === "polygon") return { base: null, abstract: null };
+  if (scope === "abstract") return direct();
+  // v1 could contain Abstract dates synthesized from wall-clock time.
+  const key = "wallet-history/v2/" + address + ".json";
   const cached = await snapshots
     .get(key)
     .then((r) => r?.json<History>())
     .catch(() => null);
-  // An explicitly pasted historical address still works without a Base scan.
-  let abstractUnavailable = false;
-  if (identity.inputType === "address" && !cached?.base) {
-    const direct = await fetchAbstractWalletLogs(address, rpc).catch(
-      () => null,
-    );
-    abstractUnavailable = !direct;
-    if (direct?.logs.length)
-      return { abstract: { address, ...direct }, base: null };
-  }
+  const previous = cached?.base?.address === address ? cached.base : null;
+  const linked =
+    scope === "auto" &&
+    previous?.openingTokenIds.length &&
+    cached?.abstract &&
+    matchesMigration(
+      cached.abstract.address,
+      cached.abstract.logs,
+      previous.openingTokenIds,
+    )
+      ? cached.abstract
+      : null;
   let base: BaseHistory;
   try {
-    base = await fetchBaseHistory(address, cached?.base, 0);
+    base = await fetchBaseHistory(address, previous, 0);
   } catch (err) {
     console.warn(
       "Base refresh deferred",
       err instanceof Error ? err.message : "Unknown error",
     );
     return {
-      base: cached?.base ?? null,
-      abstract: cached?.abstract ?? null,
+      base: previous,
+      abstract: linked,
       needsBaseRefresh: true,
     };
   }
+  if (scope === "base") return { base, abstract: null };
   if (
     !base.openingTokenIds.length &&
     !base.logs.length &&
     identity.inputType === "address"
   ) {
-    if (abstractUnavailable)
-      throw new Error("Could not check the Abstract archive. Please retry.");
-    return { abstract: null, base: null };
+    return direct();
   }
   const abstract =
-    cached?.abstract ??
+    linked ??
     (base.openingTokenIds.length
       ? await linkAbstract(base.openingTokenIds, rpc).catch(() => null)
       : null);

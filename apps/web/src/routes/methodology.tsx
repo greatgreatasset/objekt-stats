@@ -130,11 +130,19 @@ function MethodologyPage() {
         </pre>
         <p className="text-sm leading-relaxed text-zinc-400">
           A score of <span className="font-mono text-zinc-200">1.00×</span> is
-          always exact average whether 4, 12, or 24 members participated. When a
-          member shifts by ≥ 4 ranks (tripleS) or ≥ 25% in Relative Index
-          against their 5-round trailing average, we flag a{" "}
+          always exact average whether 4, 12, or 24 members participated. For
+          ordinal <strong>#1–#N</strong> rank trajectories and career average
+          ranks, Objekt Stats defaults to <strong>full-roster drops</strong> (
+          <code className="text-zinc-200">OT24</code> for tripleS,{" "}
+          <code className="text-zinc-200">OT5</code> for ARTMS) so 2–10 member
+          sub-unit drops never artificially pull raw rank averages upward, with
+          an <em>All Drops</em> toggle to inspect sub-units and earlier eras.
+          When a member shifts by ≥ 4 ranks (tripleS) or ≥ 25% in Relative Index
+          against their 5-round comparable-roster trailing average, we flag a{" "}
           <strong>Surge</strong> or <strong>Drop</strong> and cross-link nearby
-          curated events within a −14 to +7 day window.
+          curated events from 14 days before to 7 days after the first mint (UTC).
+            A multi-day event uses its closest day. Member events require a matching
+            member on a release card. These dates give context without establishing cause.
         </p>
       </section>
 
@@ -247,15 +255,16 @@ function MethodologyPage() {
             pre-migration Objekts (<code className="text-zinc-200">tokenId &lt; 9,419,276</code>)
             were re-minted on Abstract. We call{" "}
             <code className="text-zinc-200">ownerOf()</code> on the frozen
-            Polygon Objekt contracts (both tripleS and ARTMS) for migrated
-            tokens to automatically discover the user&apos;s legacy Polygon
-            wallet and prevent double-counting migrated cards.
+            Polygon contracts for a sample to identify a possible address. Both contracts must give
+            consistent evidence. We include that wallet only after replaying every era and matching
+            the full set of holdings to the migration. The token range is a clue and cannot prove
+            identity or payment. Use the chain selector for a single address if the match fails.
+            Some Polygon dates are interpolated. Missing metadata and mixed distributions stay unpriced.
           </li>
           <li>
-            <strong>COSMO Spin &amp; Free Reward Exclusion:</strong> Every
-            outgoing transfer to the COSMO Spin address is paired with the
-            subsequent single-token replacement mint (within 3 minutes) and
-            priced at <span className="font-mono text-zinc-200">$0.00</span>{" "}
+            <strong>Probable Spin rewards</strong> match a single-token mint to a preceding input
+            for the same wallet and artist. Base uses a 90-second window. Legacy chains may use
+            wider windows. A matched output costs an estimated $0 in
             new cash. Welcome (<code className="text-zinc-200">100Z</code>),
             online Grid Special Class (<code className="text-zinc-200">2xxZ</code>),
             Zero, Premier rewards, and reciprocal P2P trade swaps are also
@@ -332,11 +341,10 @@ function MethodologyPage() {
             are recognized without manual hardcoding.
           </li>
           <li>
-            <strong>All-Time Copies, Tradeable % &amp; Median Market Prices:</strong>{" "}
-            Round detail pages and wallet item cards surface Apollo&apos;s
-            all-time Polygon + Abstract supply, circulating tradeable share, and
-            secondary-market median listing prices (with direct links back to
-            Apollo).
+            <strong>Apollo pricing</strong> uses a median per card. Member and release summaries
+            take the median of card medians, averaging the middle two when necessary. Each card has
+            equal weight regardless of its listing count. The oldest price date and cache refresh
+            describe separate observations.
           </li>
         </ul>
       </section>
@@ -346,30 +354,21 @@ function MethodologyPage() {
           8. Member Objekt Revenue &amp; Settlement Estimation
         </h2>
         <p className="text-sm leading-relaxed text-zinc-300">
-          While Modhaus has confirmed that Objekt sales are settled separately
-          from traditional trainee/debut debt recoupment, the exact contractual
-          percentage split between Modhaus and individual members has{" "}
-          <strong>never been publicly disclosed</strong>. The{" "}
-          <code className="text-zinc-200">/earnings</code> estimator models
-          member payouts transparently using adjustable assumptions:
+          The earnings model excludes mixed and unverified distributions and reports unmapped supply
+          separately. List-price equivalents use recorded release prices for eligible digital cards.
+          Spending depends on channel, pack and Spin assumptions. Member payouts are speculative.
         </p>
         <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
           <li>
-            <strong>COSMO Spin Replacement Deduction:</strong> Sending any
-            Objekt (including physical or free promo cards) to the COSMO Spin
-            address mints a free current-season FCO replacement at published
-            drop rates (<span className="font-mono text-zinc-200">90.63%</span>{" "}
-            in <code className="text-zinc-200">Binary02+</code> / ARTMS{" "}
-            <code className="text-zinc-200">Ever01+</code>;{" "}
-            <span className="font-mono text-zinc-200">87.50%</span> in legacy
-            Spin seasons; <span className="font-mono text-zinc-200">0%</span> on
-            pre-Spin seasons that ended before COSMO Spin launched on Feb 26,
-            2025). Because Spin draws uniformly across participating members of
-            a season, we deduct{" "}
-            <code className="text-zinc-200">
-              (season_total_spins × return_rate) / participating_members
-            </code>{" "}
-            from each member&apos;s raw FCO count before pricing.
+            <strong>Spin replacements.</strong> Online First Class editions
+            101Z–120Z remain member-select releases. We match a single eligible
+            mint to one Spin by the same wallet for the same artist within 90
+            seconds. These matches are estimates. Supply includes the rewards,
+            while buyer counts, rankings and list-price estimates exclude the
+            paired FCOs. A wallet with other eligible mints still counts once.
+            The earnings model can also estimate unpaired FCOs from the
+            remaining Spin inputs using seasonal return rates. It distributes
+            those estimates evenly across members with available FCO supply.
           </li>
           <li>
             <strong>Strict $0 Free-Reward Filtering:</strong> Welcome (
@@ -385,9 +384,7 @@ function MethodologyPage() {
             Digital Objekt revenue deducts a configurable blend of{" "}
             <code className="text-zinc-200">shop.cosmo.fans</code> payment
             processing (~4%) and Apple/Google IAP fees (30%, automatically
-            enforced at 100% for pre-Sep 2024 Polygon seasons). All Polygon and
-            Abstract seasons are 100% indexed on-chain and update automatically
-            every minute as new drops launch.
+            enforced at 100% for pre-Sep 2024 Polygon seasons). Historical coverage is incomplete.
           </li>
         </ul>
       </section>
@@ -452,9 +449,8 @@ function MethodologyPage() {
         </h2>
         <p className="text-sm leading-relaxed text-zinc-300">
           The <code className="text-zinc-200">/gravity</code> tracker indexes
-          every on-chain Gravity vote and post-poll reveal transaction directly
-          across both Polygon (2022&ndash;Apr 2025) and Abstract (Apr
-          2025&ndash;Dec 2026).
+          available votes and reveals on Polygon, Abstract and Base. A poll stays provisional
+          when reveal coverage or official totals cannot be reconciled.
         </p>
         <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
           <li>
@@ -467,17 +463,14 @@ function MethodologyPage() {
             <code className="text-zinc-200">reveal()</code> transactions expose
             every individual vote&apos;s{" "}
             <code className="text-zinc-200">votedCandidateId</code> by exact
-            on-chain position, cross-verified against{" "}
-            <code className="text-zinc-200">votesPerCandidates()</code>.
+            on-chain position. An unavailable transaction remains queued on Base.
           </li>
           <li>
-            <strong>Whale Concentration &amp; 1-Wallet-1-Vote Flips:</strong>{" "}
-            For every poll we compute Top-1/Top-10/Top-25 wallet share, exact
-            Lorenz-curve Gini inequality, 1-COMO casual voter share, final-window
-            snipe volume, whether the unique-voter winner disagreed with the
-            COMO-weighted winner (<em>Whale Flip</em>), and the minimum number
-            of top winning-side wallets whose removal would have flipped #1 to
-            #2 (<em>Decisive Whales</em>).
+            <strong>Concentration and supporters</strong> include top-wallet shares, Gini, final-hour
+            voting and unique supporters per candidate. A wallet can support several choices. Shares
+            divide by all wallet and candidate pairs. Tied leaders share a rank. We compare sole
+            leaders only. The margin test counts how many of the largest contributions to the leading
+            candidate exceed its lead. It cannot establish how voters would have acted under another rule.
           </li>
           <li>
             <strong>Member Backing vs. Objekt Sales &amp; Wallet History:</strong>{" "}
@@ -485,8 +478,7 @@ function MethodologyPage() {
             share against the poll mean (<code className="text-zinc-200">1.00&times;</code>
             ) so 8-member 2022 polls and 24-member 2026 polls compare fairly
             against Objekt Sales Relative Share Index. Personal voting histories
-            on <code className="text-zinc-200">/wallet</code> unify both the
-            Abstract wallet and auto-linked legacy Polygon wallet alongside live
+            on <code className="text-zinc-200">/wallet</code> cover the selected or linked Base, Abstract and Polygon addresses alongside live
             Base COMO balances for current COSMO accounts.
           </li>
         </ul>

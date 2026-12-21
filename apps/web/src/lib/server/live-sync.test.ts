@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { createDb } from "@objekt-stats/db";
 import { recomputeSaleRoundsInD1 } from "./live-sync";
@@ -24,8 +25,7 @@ function createTestD1(sqlite: DatabaseSync): D1Database {
     async first<T = Record<string, unknown>>(col?: string) {
       const stmt = sqlite.prepare(query);
       const row = stmt.get(...(bound as never[])) as
-        | Record<string, unknown>
-        | undefined;
+        Record<string, unknown> | undefined;
       if (!row) return null;
       return (col ? row[col] : row) as T;
     },
@@ -44,7 +44,7 @@ function createTestD1(sqlite: DatabaseSync): D1Database {
       const out = [];
       for (const s of stmts) {
         const q = s._query.trim().toUpperCase();
-        if (q.startsWith("SELECT")) {
+        if (q.startsWith("SELECT") || q.startsWith("WITH")) {
           out.push(await s.all());
         } else {
           out.push(await s.run());
@@ -63,58 +63,14 @@ function createTestD1(sqlite: DatabaseSync): D1Database {
 }
 
 function initSchema(sqlite: DatabaseSync) {
-  sqlite.exec(`
-    CREATE TABLE artists (id TEXT PRIMARY KEY, name TEXT NOT NULL, cosmo_artist_name TEXT NOT NULL, is_primary INTEGER NOT NULL DEFAULT 0, accent_color TEXT NOT NULL, debut_date TEXT NOT NULL);
-    CREATE TABLE members (id TEXT PRIMARY KEY, artist_id TEXT NOT NULL, code TEXT NOT NULL, member_order INTEGER NOT NULL, name TEXT NOT NULL, full_name TEXT NOT NULL, cosmo_name TEXT NOT NULL, hex_color TEXT NOT NULL, reveal_date TEXT NOT NULL);
-    CREATE TABLE collections (
-      slug TEXT PRIMARY KEY, collection_id TEXT NOT NULL, artist_id TEXT NOT NULL, member_id TEXT,
-      raw_member_name TEXT NOT NULL, season TEXT NOT NULL, objekt_class TEXT NOT NULL, collection_no TEXT NOT NULL,
-      on_offline TEXT NOT NULL, como_amount INTEGER NOT NULL DEFAULT 1, total_mints INTEGER NOT NULL DEFAULT 0,
-      max_serial INTEGER NOT NULL DEFAULT 0, spun_count INTEGER NOT NULL DEFAULT 0, unique_minters INTEGER NOT NULL DEFAULT 0,
-      first_mint_at TEXT, last_mint_at TEXT, front_image_url TEXT, thumbnail_image_url TEXT, accent_color TEXT,
-      background_color TEXT, text_color TEXT, is_unobtainable INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
-    );
-    CREATE TABLE sale_rounds (
-      slug TEXT PRIMARY KEY, artist_id TEXT NOT NULL, title TEXT NOT NULL, season TEXT NOT NULL,
-      objekt_class TEXT NOT NULL, on_offline TEXT NOT NULL DEFAULT 'online', sale_mechanic TEXT NOT NULL,
-      start_at TEXT NOT NULL, end_at TEXT, unit_price_usd REAL, total_mints INTEGER NOT NULL DEFAULT 0,
-      unique_buyers INTEGER NOT NULL DEFAULT 0, participating_members INTEGER NOT NULL DEFAULT 0,
-      include_in_popularity INTEGER NOT NULL DEFAULT 1, is_auto_detected INTEGER NOT NULL DEFAULT 0,
-      notes TEXT, apollo_event_slug TEXT, apollo_event_name TEXT, apollo_event_type TEXT,
-      apollo_era_name TEXT, apollo_twitter_url TEXT, apollo_description TEXT
-    );
-    CREATE TABLE sale_round_collections (round_slug TEXT NOT NULL, collection_slug TEXT NOT NULL, PRIMARY KEY (round_slug, collection_slug));
-    CREATE TABLE sale_round_member_stats (
-      round_slug TEXT NOT NULL, member_id TEXT NOT NULL, mint_count INTEGER NOT NULL DEFAULT 0,
-      unique_buyers INTEGER NOT NULL DEFAULT 0, mints_per_buyer REAL NOT NULL DEFAULT 1, top_buyer_share_pct REAL,
-      rank INTEGER NOT NULL, unique_buyers_rank INTEGER NOT NULL DEFAULT 1, share_pct REAL NOT NULL,
-      unique_buyers_share_pct REAL NOT NULL DEFAULT 0, relative_index REAL NOT NULL,
-      unique_buyers_relative_index REAL NOT NULL DEFAULT 1, z_score REAL NOT NULL, rank_delta_prev INTEGER,
-      rolling5_rank REAL, rolling10_rank REAL, rolling5_relative_index REAL, rolling10_relative_index REAL,
-      is_anomaly INTEGER NOT NULL DEFAULT 0, anomaly_direction TEXT, anomaly_reason TEXT,
-      PRIMARY KEY (round_slug, member_id)
-    );
-    CREATE TABLE apollo_drop_metadata (
-      drop_key TEXT PRIMARY KEY, sample_apollo_slug TEXT NOT NULL, artist_id TEXT NOT NULL, season TEXT NOT NULL,
-      collection_no TEXT NOT NULL, description TEXT, event_slug TEXT, event_name TEXT, event_type TEXT,
-      event_description TEXT, twitter_url TEXT, era_slug TEXT, era_name TEXT, era_image_url TEXT,
-      provenance_class TEXT NOT NULL DEFAULT 'unknown', pass_billing_month TEXT, pass_billing_label TEXT,
-      is_free_distribution INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL
-    );
-    CREATE TABLE apollo_collection_cache (
-      apollo_slug TEXT PRIMARY KEY, drop_key TEXT NOT NULL, total_copies INTEGER NOT NULL DEFAULT 0,
-      transferable_copies INTEGER NOT NULL DEFAULT 0, transferable_pct REAL NOT NULL DEFAULT 0,
-      unobtainable INTEGER NOT NULL DEFAULT 0, description TEXT, event_slug TEXT, event_name TEXT,
-      event_type TEXT, event_description TEXT, twitter_url TEXT, era_slug TEXT, era_name TEXT,
-      era_image_url TEXT, median_price_usd REAL, min_price_usd REAL, max_price_usd REAL,
-      listing_count INTEGER, price_updated_at TEXT, fetched_at TEXT NOT NULL
-    );
-    CREATE TABLE live_round_buyers (
-      round_slug TEXT NOT NULL, member_id TEXT NOT NULL, wallet TEXT NOT NULL,
-      mint_count INTEGER NOT NULL DEFAULT 1, last_mint_at TEXT NOT NULL,
-      PRIMARY KEY (round_slug, member_id, wallet)
-    );
-  `);
+  const dir = new URL(
+    "../../../../../packages/db/migrations/",
+    import.meta.url,
+  );
+  for (const file of readdirSync(dir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort())
+    sqlite.exec(readFileSync(new URL(file, dir), "utf8"));
 }
 
 test("groups multi-card solo drops with exact deduplicated buyers and splits reused collectionNo collisions", async () => {
@@ -161,7 +117,9 @@ test("groups multi-card solo drops with exact deduplicated buyers and splits reu
   assert.equal(res.roundsUpdated, 3);
 
   const rounds = sqlite
-    .prepare("SELECT slug, title, sale_mechanic, participating_members, total_mints, include_in_popularity, apollo_event_slug FROM sale_rounds ORDER BY slug")
+    .prepare(
+      "SELECT slug, title, sale_mechanic, participating_members, total_mints, include_in_popularity, apollo_event_slug FROM sale_rounds ORDER BY slug",
+    )
     .all() as Array<Record<string, unknown>>;
 
   assert.equal(rounds.length, 3);
@@ -178,7 +136,9 @@ test("groups multi-card solo drops with exact deduplicated buyers and splits reu
   assert.equal(seoah.apollo_event_slug, "seoah-my-destiny-sonyo");
 
   const seoahCols = sqlite
-    .prepare("SELECT collection_slug FROM sale_round_collections WHERE round_slug = ? ORDER BY collection_slug")
+    .prepare(
+      "SELECT collection_slug FROM sale_round_collections WHERE round_slug = ? ORDER BY collection_slug",
+    )
     .all("triples-divine02-solo-seoah-my-destiny-sonyo") as Array<{
     collection_slug: string;
   }>;
@@ -198,7 +158,10 @@ test("groups multi-card solo drops with exact deduplicated buyers and splits reu
   const haseul = rounds.find(
     (r) => r.slug === "artms-atom02-solo-haseul-debut-10th-anniversary",
   );
-  assert.ok(heejin && haseul, "Expected separate HeeJin and HaSeul 10th anniversary rounds");
+  assert.ok(
+    heejin && haseul,
+    "Expected separate HeeJin and HaSeul 10th anniversary rounds",
+  );
   assert.equal(heejin.total_mints, 1043);
   assert.equal(haseul.total_mints, 596);
   assert.equal(heejin.participating_members, 1);
@@ -235,17 +198,47 @@ test("deduplicates unique buyers and sums top-wallet mints across all cards of a
   await recomputeSaleRoundsInD1(db, rawD1);
 
   const round = sqlite
-    .prepare("SELECT total_mints, unique_buyers FROM sale_rounds WHERE slug = 'triples-divine02-solo-seoah-my-destiny-sonyo'")
+    .prepare(
+      "SELECT total_mints, unique_buyers FROM sale_rounds WHERE slug = 'triples-divine02-solo-seoah-my-destiny-sonyo'",
+    )
     .get() as { total_mints: number; unique_buyers: number };
   assert.equal(round.total_mints, 37);
   assert.equal(round.unique_buyers, 3);
 
   const stat = sqlite
-    .prepare("SELECT mint_count, unique_buyers, top_buyer_share_pct FROM sale_round_member_stats WHERE round_slug = 'triples-divine02-solo-seoah-my-destiny-sonyo'")
-    .get() as { mint_count: number; unique_buyers: number; top_buyer_share_pct: number };
+    .prepare(
+      "SELECT mint_count, unique_buyers, top_buyer_share_pct FROM sale_round_member_stats WHERE round_slug = 'triples-divine02-solo-seoah-my-destiny-sonyo'",
+    )
+    .get() as {
+    mint_count: number;
+    unique_buyers: number;
+    top_buyer_share_pct: number;
+  };
   assert.equal(stat.mint_count, 37);
   assert.equal(stat.unique_buyers, 3);
   assert.equal(stat.top_buyer_share_pct, 81.08);
+
+  // Split one component across active and archived segments. The same
+  // address also has an unrelated ARTMS receipt, which must stay separate.
+  sqlite.exec(`
+    INSERT INTO archive_batches(id,digest,archived_at,bytes,mints,spins,buyers)
+      VALUES (1,'test','2026-12-16',100,0,0,2);
+    INSERT INTO archive_groups VALUES
+      (1,'triples-divine02-dco-308z','triples-seoah'),
+      (2,'artms-atom02-dco-347z','artms-heejin');
+    INSERT INTO archive_wallets VALUES(1,'0xaaa');
+    INSERT INTO archived_buyers(group_id,wallet_id,batch_id,mint_count) VALUES(1,1,1,7),(2,1,1,100);
+    UPDATE live_round_buyers SET mint_count=3 WHERE wallet='0xaaa' AND round_slug='triples-divine02-dco-308z';
+  `);
+  await recomputeSaleRoundsInD1(db, rawD1);
+  assert.deepEqual(
+    sqlite
+      .prepare(
+        "SELECT mint_count, unique_buyers, top_buyer_share_pct FROM sale_round_member_stats",
+      )
+      .get(),
+    stat,
+  );
 
   sqlite.close();
 });

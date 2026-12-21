@@ -28,7 +28,7 @@ export const Route = createFileRoute("/earnings")({
   head: ({ loaderData }) => {
     const name = loaderData?.artist?.name ?? "tripleS";
     const title = `${name} Member Objekt Earnings Estimator — Objekt Stats`;
-    const desc = `Estimate individual ${name} member revenue and take-home payouts from on-chain COSMO Objekt sales with spin-replacement deduction, Web Shop vs. App Store fee modeling, and customizable Modhaus split ratios.`;
+    const desc = `Explore modeled ${name} fan spending and speculative member payouts using indexed COSMO Objekt activity with spin-replacement deduction, Web Shop vs. App Store fee modeling, and customizable Modhaus split ratios.`;
     return {
       meta: [
         { title },
@@ -131,6 +131,30 @@ function EarningsPage() {
     [artistSlug, data.members, data.seasons, data.rows, selectedSeasons, config],
   );
 
+  const accounting = (data.accounting ?? []).filter((row) =>
+    selectedSeasons.includes(row.season),
+  );
+  const summarize = (id?: string) =>
+    accounting.reduce(
+      (totals, row) => {
+        if (!id || id === row.memberId) {
+          totals.unverified += row.unverified;
+          totals.unmapped += row.unmapped;
+          totals.listUsd += row.listUsd;
+          totals.priced += row.priced;
+          totals.paired += row.paired;
+        }
+        return totals;
+      },
+      { unverified: 0, unmapped: 0, listUsd: 0, priced: 0, paired: 0 },
+    );
+  const coverage = summarize();
+  const list = coverage.priced
+    ? formatMoney(coverage.listUsd, currency, config.krwPerUsd, false)
+    : "unavailable";
+  const period = [analysis.earliestMintAt, analysis.latestMintAt]
+    .map((d) => d?.slice(0, 10) ?? "unknown")
+    .join(" – ");
   const canAnnualize = analysis.members.some(
     (m) => m.annualizedMemberEarningsUsd !== null,
   );
@@ -260,8 +284,9 @@ function EarningsPage() {
     });
     const text = [
       `${artistName} Estimated Objekt Member Earnings (${scopeLabel}${spanText})`,
-      `Assumptions: ${config.memberSplitPct}% member / ${100 - config.memberSplitPct}% Modhaus of net · ${config.webShopSharePct}% Web Shop (${feeShareOfGrossPct.toFixed(1)}% eff. fees)${config.deductSpinMints ? " · Spin FCOs deducted" : ""}`,
-      `Group Gross: ${fmt(analysis.totals.totalGrossUsd)} · Total Member Est.: ${fmt(analysis.totals.totalMemberEarningsUsd)} (Median: ${fmt(analysis.totals.medianMemberEarningsUsd)})`,
+      `Assumptions: ${config.memberSplitPct}% member / ${100 - config.memberSplitPct}% Modhaus of net · ${config.webShopSharePct}% Web Shop (${feeShareOfGrossPct.toFixed(1)}% eff. fees) · Paired Spin rewards excluded${config.deductSpinMints ? " · Unmatched Spins modeled" : ""}`,
+      `Digital list-price equivalent ${list} across ${coverage.priced} priced receipts. Excludes ${coverage.unverified} mixed or unknown and ${coverage.unmapped} unassigned mints. Speculative payouts.`,
+      `Modeled fan spending ${fmt(analysis.totals.totalGrossUsd)} · Total Member Est.: ${fmt(analysis.totals.totalMemberEarningsUsd)} (Median: ${fmt(analysis.totals.medianMemberEarningsUsd)})`,
       "",
       ...topLines,
       "",
@@ -284,20 +309,33 @@ function EarningsPage() {
       "full_name",
       "raw_fco_mints",
       "est_spin_fco_deducted",
-      "paid_fco_mints",
-      "paid_dco_mints",
-      "paid_mco_mints",
+      "modeled_fco_mints",
+      "modeled_dco_mints",
+      "modeled_mco_mints",
       "pass_plus_mints",
       "physical_mints",
       "free_excluded_mints",
-      "est_gross_usd",
+      "modeled_unit_mints",
+      "selected_seasons",
+      "indexed_period_utc",
+      "mixed_unknown_excluded_mints",
+      "group_unassigned_excluded_mints_nonadditive",
+      "paired_fco_already_deducted",
+      "digital_list_price_mints",
+      "digital_list_price_equivalent_usd",
+      "member_split_pct",
+      "web_share_pct",
+      "model_unmatched_spins",
+      "include_pass_plus",
+      "include_physical",
+      "modeled_fan_spending_usd",
       "platform_fees_usd",
-      "net_revenue_usd",
-      "member_earnings_usd",
-      "member_earnings_low_usd",
-      "member_earnings_high_usd",
-      "modhaus_earnings_usd",
-      "member_earnings_krw",
+      "modeled_net_usd",
+      "speculative_member_payout_usd",
+      "speculative_member_payout_low_usd",
+      "speculative_member_payout_high_usd",
+      "modeled_modhaus_share_usd",
+      "speculative_member_payout_krw",
       "share_of_group_pct",
       "relative_to_avg",
     ];
@@ -317,6 +355,19 @@ function EarningsPage() {
           m.passPlusMints,
           m.physicalMints,
           m.freeExcludedMints,
+          m.paidUnitMints,
+          selectedSeasons.join(" + "),
+          period,
+          summarize(m.member.id).unverified,
+          coverage.unmapped,
+          summarize(m.member.id).paired,
+          summarize(m.member.id).priced,
+          summarize(m.member.id).priced ? summarize(m.member.id).listUsd.toFixed(2) : "",
+          config.memberSplitPct,
+          config.webShopSharePct,
+          config.deductSpinMints,
+          config.includePassPlus,
+          config.includePhysicalScans,
           m.totalGrossUsd.toFixed(2),
           m.platformFeesUsd.toFixed(2),
           m.netRevenueUsd.toFixed(2),
@@ -365,9 +416,8 @@ function EarningsPage() {
             </h1>
 
             <p className="text-sm text-zinc-400">
-              Estimates individual member revenue and take-home payouts from
-              on-chain COSMO sales — excluding free rewards and deducting free
-              COSMO Spin replacement FCOs.
+              Polygon, Abstract and Base · indexed activity {period} UTC. Fan spending is modeled from
+              eligible mints and your chosen rates. Member payouts are speculative.
             </p>
           </div>
 
@@ -429,13 +479,13 @@ function EarningsPage() {
         {/* Inline Metric Strip */}
         <div className="flex flex-wrap items-baseline gap-x-8 gap-y-3 pt-1">
           <div>
-            <div className="text-xs text-zinc-500">Est. Fan Gross Spend</div>
+            <div className="text-xs text-zinc-500">Modeled fan spending</div>
             <div className="mt-0.5 flex items-baseline gap-2">
               <span className="font-mono text-xl font-semibold text-white tabular-nums">
                 {fmt(analysis.totals.totalGrossUsd, true)}
               </span>
               <span className="font-mono text-xs text-zinc-500 tabular-nums">
-                {analysis.totals.totalPaidObjekts.toLocaleString()} paid mints
+                {analysis.totals.totalPaidObjekts.toLocaleString()} modeled purchases
               </span>
             </div>
           </div>
@@ -492,11 +542,13 @@ function EarningsPage() {
       {/* Transparent Disclosure Note */}
       <div className="rounded-lg border-l-2 border-l-amber-500/80 border border-zinc-800/90 bg-[#121215] px-4 py-3 text-xs leading-relaxed text-zinc-400">
         <span className="font-semibold text-zinc-200">
-          Split is not publicly disclosed.
+          Digital list-price equivalent {list} across {coverage.priced.toLocaleString()} priced mints.
         </span>{" "}
-        Modhaus settles Objekt revenue directly to members without trainee-debt
-        recoupment, but has never published the percentage split. Drag the
-        slider below to test assumptions — band{" "}
+        This uses release prices after excluding paired FCOs, before modeling unmatched Spins.
+        The selected seasons exclude {coverage.unverified.toLocaleString()} mixed or unverified mints
+        and {coverage.unmapped.toLocaleString()} mints without a single member.
+        {" "}{coverage.paired.toLocaleString()} paired FCOs are already deducted.
+        {" "}Payments and actual splits are unknown. Modeled spending range{" "}
         <span className="font-mono text-zinc-300">
           {fmt(analysis.totals.lowGrossUsd, true)}–
           {fmt(analysis.totals.highGrossUsd, true)}
@@ -775,12 +827,8 @@ function EarningsPage() {
                 onChange={(v) =>
                   setConfig((prev) => ({ ...prev, deductSpinMints: v }))
                 }
-                label="Deduct Spin FCOs"
-                sublabel={
-                  config.deductSpinMints
-                    ? `−${analysis.totals.estSpinFcoMints.toLocaleString()}`
-                    : "off"
-                }
+                label="Estimate unpaired Spin rewards"
+                sublabel={config.deductSpinMints ? "on" : "off"}
               />
               <TogglePill
                 checked={config.includePassPlus}
@@ -1051,7 +1099,7 @@ function EarningsPage() {
               Per-Member Revenue Breakdown
             </h2>
             <p className="text-xs text-zinc-400">
-              Paid primary mints by class and revenue mix (
+              Modeled purchases by class and spending mix (
               <span className="text-sky-400">FCO</span> /{" "}
               <span className="text-violet-400">DCO</span> /{" "}
               <span className="text-amber-400">MCO</span> /{" "}
@@ -1093,10 +1141,10 @@ function EarningsPage() {
               <tr>
                 <th className="px-4 py-2.5">#</th>
                 <th className="px-4 py-2.5">Member</th>
-                <th className="px-4 py-2.5 text-right">Est. Payout</th>
+                <th className="px-4 py-2.5 text-right">Speculative payout</th>
                 <th className="px-4 py-2.5 text-right">Est. Gross</th>
                 <th className="px-4 py-2.5 text-right">
-                  {config.deductSpinMints ? "Paid FCO" : "Raw FCO"}
+                  Est. paid FCO
                 </th>
                 <th className="px-4 py-2.5 text-right">Paid DCO</th>
                 <th className="px-4 py-2.5 text-right">MCO</th>
@@ -1151,16 +1199,12 @@ function EarningsPage() {
                     </td>
                     <td
                       className="px-4 py-2.5 text-right font-mono text-xs text-zinc-200 tabular-nums"
-                      title={
-                        config.deductSpinMints
-                          ? `${m.rawFcoMints.toLocaleString()} raw FCO − ${m.estSpinFcoMints.toLocaleString()} est. free spin FCOs`
-                          : undefined
-                      }
+                      title={`${m.rawFcoMints.toLocaleString()} raw FCO − ${m.estSpinFcoMints.toLocaleString()} probable Spin rewards`}
                     >
                       <div>{m.paidFcoMints.toLocaleString()}</div>
-                      {config.deductSpinMints && m.estSpinFcoMints > 0 && (
+                      {m.estSpinFcoMints > 0 && (
                         <div className="text-[10px] text-zinc-500">
-                          −{Math.round(m.estSpinFcoMints / 1000)}k spin
+                          −{m.estSpinFcoMints.toLocaleString()} spin
                         </div>
                       )}
                     </td>
@@ -1283,10 +1327,10 @@ function EarningsPage() {
                 </span>
               </div>
               <p>
-                Every Spin mints a free same-season FCO replacement at published
-                odds (90.63% Binary02+/Ever01+; 87.50% legacy Spin era; 0% on
-                pre-Spin seasons before Feb 26, 2025). Subtracting these
-                prevents ~45–55% double-counting.
+                Paired FCOs are excluded from their recipients’ totals. For
+                unmatched Spins, the optional estimate uses seasonal odds of
+                90.63% or 87.50% and spreads the deduction across participating
+                members. Earlier seasons have less token-level coverage.
               </p>
             </div>
             <div className="p-4 sm:p-5 space-y-1">
@@ -1301,6 +1345,7 @@ function EarningsPage() {
               <p>
                 Excludes Welcome (100Z), Grid SCOs (2xxZ), Spin PCOs (4xxZ),
                 Zero class, and Apollo-verified event/bonus drops at $0.00.
+                Releases marked mixed or unverified are omitted from both paid and free totals.
               </p>
             </div>
             <div className="p-4 sm:p-5 space-y-1">

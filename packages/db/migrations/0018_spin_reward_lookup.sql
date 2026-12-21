@@ -1,0 +1,1 @@
+CREATE INDEX `idx_live_spin_rewards` ON `live_mint_events` (`collection_slug`,`minter`) WHERE spin_reward = 1;

@@ -1,0 +1,1 @@
+ALTER TABLE `live_mint_events` ADD `spin_input_season` text;

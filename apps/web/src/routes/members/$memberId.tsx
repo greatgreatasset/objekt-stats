@@ -1,4 +1,5 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { releaseType } from "../../lib/catalog";
+import { Link, createFileRoute, notFound } from "@tanstack/react-router";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,30 +7,51 @@ import {
   CircleDollarSign,
   LayoutGrid,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { apolloCollectionUrl } from "@objekt-stats/stats";
 import {
   TrendChart,
   type TrendChartMember,
   type TrendChartRound,
 } from "../../components/TrendChart";
+import { fullRosterLabel, isFullRosterRound } from "../../lib/roster-scope";
 import { getMemberDetail } from "../../lib/server/queries";
 
 export const Route = createFileRoute("/members/$memberId")({
-  loader: ({ params }) => getMemberDetail({ data: params.memberId }),
+  loader: async ({ params }) => {
+    const data = await getMemberDetail({ data: params.memberId });
+    if (!data) throw notFound();
+    return data;
+  },
+  notFoundComponent: () => (
+    <section>
+      <h1 className="mb-3 text-xl text-white">Member not found</h1>
+      <Link to="/members" className="underline">
+        Browse members
+      </Link>
+    </section>
+  ),
   head: ({ loaderData }) => {
     if (!loaderData) {
       return { meta: [{ title: "Member Not Found — Objekt Stats" }] };
     }
     const { member, roundHistory } = loaderData;
     const artistLabel = member.artistId === "artms" ? "ARTMS" : "tripleS";
-    const pop = roundHistory.filter((r) => r.includeInPopularity);
+    const pop = roundHistory.filter(
+      (r) =>
+        r.includeInPopularity &&
+        r.roundUniqueBuyers >= (member.artistId === "artms" ? 50 : 150),
+    );
+    const fullPop = pop.filter((r) =>
+      isFullRosterRound(r.participatingMembers, member.artistId),
+    );
+    const rankPop = fullPop.length > 0 ? fullPop : pop;
     const avgRank =
-      pop.length > 0
-        ? `#${(pop.reduce((s, r) => s + r.rank, 0) / pop.length).toFixed(1)}`
+      rankPop.length > 0
+        ? `#${(rankPop.reduce((s, r) => s + r.uniqueBuyersRank, 0) / rankPop.length).toFixed(1)}`
         : "N/A";
     const title = `${member.code} ${member.name} (${artistLabel}) — Objekt Stats`;
-    const desc = `Track ${member.fullName}'s COSMO Objekt sale round rankings (${avgRank} avg rank across ${pop.length} popularity rounds), demand index, and milestone shifts.`;
+    const desc = `Track ${member.fullName}'s COSMO Objekt sale round rankings (${avgRank} avg wallet rank across ${rankPop.length} ${fullPop.length > 0 ? fullRosterLabel(member.artistId) : "popularity"} rounds), demand index, and milestone shifts.`;
     return {
       meta: [
         { title },
@@ -44,6 +66,7 @@ export const Route = createFileRoute("/members/$memberId")({
 
 function MemberDetailPage() {
   const data = Route.useLoaderData();
+  const [showAll, setShowAll] = useState(false);
 
   const popHistory = useMemo(() => {
     if (!data) return [];
@@ -107,6 +130,8 @@ function MemberDetailPage() {
       (data?.events ?? []).map((e) => ({
         id: e.id,
         eventDate: e.eventDate,
+        endDate: e.endDate,
+        memberIds: e.memberIds,
         category: e.category,
         title: e.title,
       })),
@@ -143,20 +168,25 @@ function MemberDetailPage() {
     totalIndexedMints > 0
       ? totalIndexedMints
       : collections.reduce((s, c) => s + c.totalMints, 0);
+  const visibleHistory = showAll ? roundHistory : roundHistory.slice(0, 30);
   const popMintsSum = popHistory.reduce((s, r) => s + r.mintCount, 0);
   const popBuyersSum = popHistory.reduce((s, r) => s + r.uniqueBuyers, 0);
+  const fullRosterTag = fullRosterLabel(member.artistId);
+  const fullRosterPop = popHistory.filter((r) =>
+    isFullRosterRound(r.participatingMembers, member.artistId),
+  );
+  const rankPop = fullRosterPop.length > 0 ? fullRosterPop : popHistory;
+  const usesFullRosterRank =
+    fullRosterPop.length > 0 && fullRosterPop.length < popHistory.length;
   const avgBuyersRank =
-    popHistory.length > 0
+    rankPop.length > 0
       ? (
-          popHistory.reduce((s, r) => s + r.uniqueBuyersRank, 0) /
-          popHistory.length
+          rankPop.reduce((s, r) => s + r.uniqueBuyersRank, 0) / rankPop.length
         ).toFixed(1)
       : "—";
   const avgMintsRank =
-    popHistory.length > 0
-      ? (
-          popHistory.reduce((s, r) => s + r.rank, 0) / popHistory.length
-        ).toFixed(1)
+    rankPop.length > 0
+      ? (rankPop.reduce((s, r) => s + r.rank, 0) / rankPop.length).toFixed(1)
       : "—";
   const avgBuyersRel =
     popHistory.length > 0
@@ -199,8 +229,18 @@ function MemberDetailPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2.5">
-                <div className="text-[11px] text-zinc-300">Avg Buyers Rank</div>
+              <div
+                className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 py-2.5"
+                title={
+                  usesFullRosterRank
+                    ? `Average rank across ${fullRosterPop.length} full-roster (${fullRosterTag}) drops, excluding partial-roster sub-units`
+                    : undefined
+                }
+              >
+                <div className="text-[11px] text-zinc-300">
+                  Avg Buyers Rank
+                  {usesFullRosterRank ? ` (${fullRosterTag})` : ""}
+                </div>
                 <div className="font-mono text-lg font-bold text-white">
                   {avgBuyersRank === "—" ? "—" : `#${avgBuyersRank}`}
                 </div>
@@ -221,7 +261,9 @@ function MemberDetailPage() {
                 </div>
               </div>
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5">
-                <div className="text-[11px] text-emerald-200/90">Grids Completed</div>
+                <div className="text-[11px] text-emerald-200/90">
+                  Grids Completed
+                </div>
                 <div className="font-mono text-lg font-bold text-white">
                   {gridSummary.totalGridsCompleted.toLocaleString()}
                 </div>
@@ -240,6 +282,17 @@ function MemberDetailPage() {
         </section>
       </div>
 
+      {/* Career Rank & Demand Index Trajectory Chart */}
+      {popHistory.length >= 2 && (
+        <TrendChart
+          rounds={chartRounds}
+          members={chartMembers}
+          events={chartEvents}
+          artistId={member.artistId}
+          singleMemberMode
+        />
+      )}
+
       {/* Estimated Objekt Earnings Snapshot */}
       {memberEarnings && (
         <section className="rounded-2xl border border-emerald-500/25 bg-gradient-to-br from-emerald-500/[0.06] via-zinc-900/50 to-zinc-900/40 p-5 space-y-4">
@@ -251,13 +304,14 @@ function MemberDetailPage() {
                 {memberEarnings.selectedSeasons.length} Seasons)
               </h2>
               <p className="text-xs text-zinc-400">
-                100% Polygon + Abstract on-chain history
+                Estimate from indexed on-chain history
                 {memberEarnings.spanDays
                   ? ` (${memberEarnings.spanDays.toLocaleString()}d span)`
                   : ""}{" "}
                 · Ranked{" "}
                 <strong className="text-zinc-200">
-                  #{memberEarnings.rankInGroup}/{memberEarnings.groupMemberCount}
+                  #{memberEarnings.rankInGroup}/
+                  {memberEarnings.groupMemberCount}
                 </strong>{" "}
                 ({memberEarnings.shareOfGroupPct.toFixed(1)}% of group ·{" "}
                 {memberEarnings.relativeToAvg.toFixed(2)}× avg). Modhaus&apos;s
@@ -359,17 +413,6 @@ function MemberDetailPage() {
         </section>
       )}
 
-      {/* Career Rank & Demand Index Trajectory Chart */}
-      {popHistory.length >= 2 && (
-        <TrendChart
-          rounds={chartRounds}
-          members={chartMembers}
-          events={chartEvents}
-          artistId={member.artistId}
-          singleMemberMode
-        />
-      )}
-
       {/* Class Breakdown (FCO vs DCO vs PCO) & Flagged Surges/Drops */}
       {(classBreakdown.length > 0 || anomalies.length > 0) && (
         <div className="grid gap-6 lg:grid-cols-2">
@@ -390,7 +433,10 @@ function MemberDetailPage() {
                     <p className="font-mono text-lg font-bold text-white">
                       #{c.avgBuyersRank}{" "}
                       <span className="text-xs font-normal text-zinc-400">
-                        buyers avg (Mints #{c.avgRank})
+                        {c.fullRosterRounds > 0 && c.fullRosterRounds < c.rounds
+                          ? `${fullRosterTag} buyers avg`
+                          : "buyers avg"}{" "}
+                        (Mints #{c.avgRank})
                       </span>
                     </p>
                     <p className="font-mono text-[11px] text-zinc-500">
@@ -459,8 +505,8 @@ function MemberDetailPage() {
               </h2>
               <p className="text-xs text-zinc-400">
                 Completed grids permanently lock Digital First Class Objekts as
-                unsendable (8 cards for 1st/2nd Ed; 4 cards for 3rd Ed), reducing
-                real tradable supply.
+                unsendable (8 cards for 1st/2nd Ed; 4 cards for 3rd Ed),
+                reducing real tradable supply.
               </p>
             </div>
             <span className="font-mono text-xs text-emerald-300">
@@ -494,7 +540,9 @@ function MemberDetailPage() {
                     className={`h-full rounded-full ${
                       ed.gridLockPct >= 50 ? "bg-amber-400" : "bg-emerald-400"
                     }`}
-                    style={{ width: `${Math.min(100, Math.max(3, ed.gridLockPct))}%` }}
+                    style={{
+                      width: `${Math.min(100, Math.max(3, ed.gridLockPct))}%`,
+                    }}
                   />
                 </div>
                 <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400 tabular-nums">
@@ -520,7 +568,7 @@ function MemberDetailPage() {
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/30">
-            <table className="w-full text-left text-sm">
+            <table className="member-history w-full text-left text-sm">
               <thead className="border-b border-zinc-800 text-xs uppercase text-zinc-400">
                 <tr>
                   <th className="px-4 py-3">Round</th>
@@ -535,9 +583,9 @@ function MemberDetailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/70">
-                {roundHistory.map((r) => (
+                {visibleHistory.map((r) => (
                   <tr key={r.roundSlug} className="hover:bg-zinc-900/60">
-                    <td className="px-4 py-3">
+                    <td data-label="Release" className="px-4 py-3">
                       <Link
                         to="/rounds/$slug"
                         params={{ slug: r.roundSlug }}
@@ -547,32 +595,53 @@ function MemberDetailPage() {
                       </Link>
                       {!r.includeInPopularity && (
                         <span className="ml-2 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {r.saleMechanic}
+                          {releaseType(r.saleMechanic)}
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs text-zinc-400">
+                    <td
+                      data-label="First mint"
+                      className="px-4 py-3 font-mono text-xs text-zinc-400"
+                    >
                       {r.startAt.slice(0, 10)}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-white">
+                    <td
+                      data-label="Wallet rank"
+                      className="px-4 py-3 text-right font-mono font-semibold text-white"
+                    >
                       #{r.uniqueBuyersRank}{" "}
                       <span className="text-zinc-500 font-normal">
                         /{r.participatingMembers}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right font-mono text-zinc-400">
+                    <td
+                      data-label="Mint rank"
+                      className="px-4 py-3 text-right font-mono text-zinc-400"
+                    >
                       #{r.rank}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-zinc-100 tabular-nums">
+                    <td
+                      data-label="Wallets"
+                      className="px-4 py-3 text-right font-mono font-semibold text-zinc-100 tabular-nums"
+                    >
                       {r.uniqueBuyers.toLocaleString()}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono text-zinc-300 tabular-nums">
+                    <td
+                      data-label="Mints"
+                      className="px-4 py-3 text-right font-mono text-zinc-300 tabular-nums"
+                    >
                       {r.mintCount.toLocaleString()}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono text-zinc-400 tabular-nums">
+                    <td
+                      data-label="Mints / wallet"
+                      className="px-4 py-3 text-right font-mono text-zinc-400 tabular-nums"
+                    >
                       {r.mintsPerBuyer.toFixed(1)}×
                     </td>
-                    <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                    <td
+                      data-label="Top wallet"
+                      className="px-4 py-3 text-right font-mono text-xs tabular-nums"
+                    >
                       {r.topBuyerSharePct !== null ? (
                         <span
                           className={
@@ -587,7 +656,10 @@ function MemberDetailPage() {
                         <span className="text-zinc-600">—</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono font-semibold text-zinc-200 tabular-nums">
+                    <td
+                      data-label="Wallet index"
+                      className="px-4 py-3 text-right font-mono font-semibold text-zinc-200 tabular-nums"
+                    >
                       {r.uniqueBuyersRelativeIndex.toFixed(2)}×
                     </td>
                   </tr>
@@ -597,6 +669,19 @@ function MemberDetailPage() {
           </div>
         )}
       </section>
+
+      {roundHistory.length > 30 && (
+        <button
+          type="button"
+          className="min-h-11 rounded-lg border border-zinc-700 px-4 text-sm text-zinc-200 hover:bg-zinc-800"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll
+            ? "Show latest 30 releases"
+            : "Show all " + roundHistory.length + " releases"}
+        </button>
+      )}
 
       {/* Member Milestones */}
       {events.length > 0 && (
@@ -622,129 +707,133 @@ function MemberDetailPage() {
       )}
 
       {/* Top Indexed Collections */}
-      {collections.length > 0 && (() => {
-        const pricedCount = collections.filter(
-          (c) => c.apolloMedianPriceUsd !== null && c.apolloMedianPriceUsd > 0,
-        ).length;
-        const apolloMatchedCount = collections.filter(
-          (c) => c.apolloTotalCopies !== null && c.apolloTotalCopies > 0,
-        ).length;
-        return (
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-lg font-semibold text-white">
-                Top Indexed Collections
-              </h2>
-              {apolloMatchedCount > 0 && (
-                <p className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                  Apollo market:{" "}
-                  <span className="text-amber-300/90">
-                    {pricedCount}/{collections.length}
-                  </span>{" "}
-                  with active listings
-                </p>
-              )}
-            </div>
-            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
-              {collections.map((c) => {
-                const hasPrice =
-                  c.apolloMedianPriceUsd !== null && c.apolloMedianPriceUsd > 0;
-                const hasRange =
-                  hasPrice &&
-                  c.apolloMinPriceUsd !== null &&
-                  c.apolloMaxPriceUsd !== null &&
-                  c.apolloMaxPriceUsd - c.apolloMinPriceUsd >= 0.05;
-                const priceTitle = hasPrice
-                  ? `Apollo secondary market: median $${c.apolloMedianPriceUsd!.toFixed(2)}${
-                      c.apolloMinPriceUsd !== null
-                        ? `, floor $${c.apolloMinPriceUsd.toFixed(2)}`
-                        : ""
-                    }${
-                      c.apolloMaxPriceUsd !== null
-                        ? `, high $${c.apolloMaxPriceUsd.toFixed(2)}`
-                        : ""
-                    }${
-                      c.apolloListingCount
-                        ? ` across ${c.apolloListingCount} listing${
-                            c.apolloListingCount === 1 ? "" : "s"
-                          }`
-                        : ""
-                    }`
-                  : "No active secondary market listings on Apollo";
-                return (
-                  <a
-                    key={c.slug}
-                    href={apolloCollectionUrl(
-                      c.season,
-                      c.rawMemberName,
-                      c.collectionNo,
-                    )}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="group overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/50 transition hover:border-sky-500/50"
-                  >
-                    {c.frontImageUrl && (
-                      <img
-                        src={c.frontImageUrl}
-                        alt={c.collectionId}
-                        loading="lazy"
-                        className="aspect-[2/3] w-full object-cover"
-                      />
-                    )}
-                    <div className="p-2 space-y-0.5">
-                      <p className="truncate text-[11px] font-medium text-zinc-200 group-hover:text-sky-300">
-                        {c.collectionId}
-                      </p>
-                      {c.apolloTotalCopies !== null && c.apolloTotalCopies > 0 ? (
-                        <p className="font-mono text-[10px] text-zinc-400 tabular-nums">
-                          {c.apolloTotalCopies.toLocaleString()} copies ·{" "}
-                          <span className="text-emerald-300/90">
-                            {c.apolloTransferablePct?.toFixed(0)}%
-                          </span>
-                        </p>
-                      ) : (
-                        <p className="font-mono text-[10px] text-zinc-500">
-                          {c.totalMints.toLocaleString()} mints
-                        </p>
+      {collections.length > 0 &&
+        (() => {
+          const pricedCount = collections.filter(
+            (c) =>
+              c.apolloMedianPriceUsd !== null && c.apolloMedianPriceUsd > 0,
+          ).length;
+          const apolloMatchedCount = collections.filter(
+            (c) => c.apolloTotalCopies !== null && c.apolloTotalCopies > 0,
+          ).length;
+          return (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-lg font-semibold text-white">
+                  Top Indexed Collections
+                </h2>
+                {apolloMatchedCount > 0 && (
+                  <p className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                    Apollo market:{" "}
+                    <span className="text-amber-300/90">
+                      {pricedCount}/{collections.length}
+                    </span>{" "}
+                    with active listings
+                  </p>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
+                {collections.map((c) => {
+                  const hasPrice =
+                    c.apolloMedianPriceUsd !== null &&
+                    c.apolloMedianPriceUsd > 0;
+                  const hasRange =
+                    hasPrice &&
+                    c.apolloMinPriceUsd !== null &&
+                    c.apolloMaxPriceUsd !== null &&
+                    c.apolloMaxPriceUsd - c.apolloMinPriceUsd >= 0.05;
+                  const priceTitle = hasPrice
+                    ? `Apollo secondary market: median $${c.apolloMedianPriceUsd!.toFixed(2)}${
+                        c.apolloMinPriceUsd !== null
+                          ? `, floor $${c.apolloMinPriceUsd.toFixed(2)}`
+                          : ""
+                      }${
+                        c.apolloMaxPriceUsd !== null
+                          ? `, high $${c.apolloMaxPriceUsd.toFixed(2)}`
+                          : ""
+                      }${
+                        c.apolloListingCount
+                          ? ` across ${c.apolloListingCount} listing${
+                              c.apolloListingCount === 1 ? "" : "s"
+                            }`
+                          : ""
+                      }`
+                    : "No active secondary market listings on Apollo";
+                  return (
+                    <a
+                      key={c.slug}
+                      href={apolloCollectionUrl(
+                        c.season,
+                        c.rawMemberName,
+                        c.collectionNo,
                       )}
-                      {hasPrice ? (
-                        <>
-                          <p
-                            title={priceTitle}
-                            className="font-mono text-[10px] font-medium text-amber-300 tabular-nums"
-                          >
-                            Med ${c.apolloMedianPriceUsd!.toFixed(2)}
-                            {c.apolloListingCount
-                              ? ` (${c.apolloListingCount})`
-                              : ""}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="group overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/50 transition hover:border-sky-500/50"
+                    >
+                      {c.frontImageUrl && (
+                        <img
+                          src={c.frontImageUrl}
+                          alt={c.collectionId}
+                          loading="lazy"
+                          className="aspect-[2/3] w-full object-cover"
+                        />
+                      )}
+                      <div className="p-2 space-y-0.5">
+                        <p className="truncate text-[11px] font-medium text-zinc-200 group-hover:text-sky-300">
+                          {c.collectionId}
+                        </p>
+                        {c.apolloTotalCopies !== null &&
+                        c.apolloTotalCopies > 0 ? (
+                          <p className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                            {c.apolloTotalCopies.toLocaleString()} copies ·{" "}
+                            <span className="text-emerald-300/90">
+                              {c.apolloTransferablePct?.toFixed(0)}%
+                            </span>
                           </p>
-                          {hasRange && (
+                        ) : (
+                          <p className="font-mono text-[10px] text-zinc-500">
+                            {c.totalMints.toLocaleString()} mints
+                          </p>
+                        )}
+                        {hasPrice ? (
+                          <>
                             <p
                               title={priceTitle}
-                              className="font-mono text-[10px] text-zinc-400 tabular-nums"
+                              className="font-mono text-[10px] font-medium text-amber-300 tabular-nums"
                             >
-                              ${c.apolloMinPriceUsd!.toFixed(2)}–$
-                              {c.apolloMaxPriceUsd!.toFixed(2)}
+                              Med ${c.apolloMedianPriceUsd!.toFixed(2)}
+                              {c.apolloListingCount
+                                ? ` (${c.apolloListingCount})`
+                                : ""}
                             </p>
-                          )}
-                        </>
-                      ) : c.apolloTotalCopies !== null &&
-                        c.apolloTotalCopies > 0 ? (
-                        <p
-                          title={priceTitle}
-                          className="font-mono text-[10px] text-zinc-600"
-                        >
-                          No active listings
-                        </p>
-                      ) : null}
-                    </div>
-                  </a>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })()}
+                            {hasRange && (
+                              <p
+                                title={priceTitle}
+                                className="font-mono text-[10px] text-zinc-400 tabular-nums"
+                              >
+                                ${c.apolloMinPriceUsd!.toFixed(2)}–$
+                                {c.apolloMaxPriceUsd!.toFixed(2)}
+                              </p>
+                            )}
+                          </>
+                        ) : c.apolloTotalCopies !== null &&
+                          c.apolloTotalCopies > 0 ? (
+                          <p
+                            title={priceTitle}
+                            className="font-mono text-[10px] text-zinc-600"
+                          >
+                            No active listings
+                          </p>
+                        ) : null}
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })()}
     </div>
   );
 }

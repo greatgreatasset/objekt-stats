@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadCurationData } from "./curation/loader.js";
@@ -17,7 +18,7 @@ const outFile = resolve(outDir, "seed-curation.sql");
 
 const data = loadCurationData(dataRoot);
 const lines: string[] = [
-  "-- Auto-generated from data/artists/*.yaml and data/events/*.yaml",
+  "-- Auto-generated from data/artists/*.yaml, data/rounds and data/events/*.yaml",
   "-- Uses ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so ON DELETE CASCADE never clears indexed data.",
   "",
 ];
@@ -25,6 +26,12 @@ const lines: string[] = [
 for (const artist of data.artists) {
   lines.push(
     `INSERT INTO artists (id, name, cosmo_artist_name, is_primary, accent_color, debut_date) VALUES (${sqlStr(artist.id)}, ${sqlStr(artist.name)}, ${sqlStr(artist.cosmoArtistName)}, ${sqlBool(artist.isPrimary)}, ${sqlStr(artist.accentColor)}, ${sqlStr(artist.debutDate)}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, cosmo_artist_name = excluded.cosmo_artist_name, is_primary = excluded.is_primary, accent_color = excluded.accent_color, debut_date = excluded.debut_date;`,
+  );
+
+  const rules = JSON.stringify(data.roundsByArtist[artist.id] ?? []);
+  const revision = createHash("sha256").update(rules).digest("hex");
+  lines.push(
+    `INSERT INTO release_curation(artist_id,version,revision,rules) VALUES (${sqlStr(artist.id)},1,${sqlStr(revision)},${sqlStr(rules)}) ON CONFLICT(artist_id) DO UPDATE SET version=excluded.version,revision=excluded.revision,rules=excluded.rules WHERE version<>excluded.version OR revision<>excluded.revision;`,
   );
 
   for (const m of artist.members) {
@@ -50,6 +57,11 @@ for (const [artistId, evs] of Object.entries(data.eventsByArtist)) {
   }
 }
 
-mkdirSync(outDir, { recursive: true });
-writeFileSync(outFile, lines.join("\n") + "\n", "utf8");
-console.log(`✓ Generated ${outFile} (${lines.length} lines)`);
+const seed = lines.join("\n") + "\n";
+if (process.argv.includes("--stdout")) {
+  process.stdout.write(seed);
+} else {
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(outFile, seed, "utf8");
+  console.log(`✓ Generated ${outFile} (${lines.length} lines)`);
+}

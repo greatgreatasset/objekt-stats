@@ -36,6 +36,11 @@ export const SaleMechanicSchema = z.enum([
   "unit_random",
   "physical_scan",
   "reward",
+  "solo_select",
+  "subscription",
+  "dual_distribution",
+  "mixed",
+  "unverified",
 ]);
 
 export const RoundCurationSchema = z.object({
@@ -51,11 +56,13 @@ export const RoundCurationSchema = z.object({
     "Unit",
     "Welcome",
     "Mixed",
+    "Zero",
+    "Group",
   ]),
   onOffline: z.enum(["online", "offline"]).default("online"),
   saleMechanic: SaleMechanicSchema,
-  startAt: z.string().min(10),
-  endAt: z.string().min(10).optional(),
+  startAt: IsoDateSchema.or(z.string().datetime({offset:true})),
+  endAt: IsoDateSchema.or(z.string().datetime({offset:true})).optional(),
   unitPriceUsd: z.number().nonnegative().optional(),
   includeInPopularity: z.boolean().optional(),
   collectionMatchers: z.object({
@@ -64,7 +71,7 @@ export const RoundCurationSchema = z.object({
     memberIds: z.array(z.string()).optional(),
   }),
   notes: z.string().optional(),
-});
+}).refine(r => !r.endAt || r.startAt <= r.endAt, "Round ends before it starts");
 
 export const RoundFileCurationSchema = z.object({
   artistId: z.enum(["triples", "artms"]),
