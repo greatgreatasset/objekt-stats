@@ -60,7 +60,7 @@ Use `aggregate` and `emit-base-d1` only on disposable, migrated shadow databases
 
 Before switching Workers, preserve a versioned database backup and run [the reconciliation queries](audit/reconcile.sql) on a copy. See [the integrity rollout notes](audit/INTEGRITY.md).
 
-The Worker requires migrations through 0026. [Spin wallets and retries](audit/SPIN-RETRIES.md) describes the per-artist address sets, conservative counts for incomplete imports, and reserved trade and Gravity retries. The migration and replay have been tested locally on disposable copies.
+The Worker requires migrations through 0027. [Spin wallets and retries](audit/SPIN-RETRIES.md) describes the per-artist address sets, conservative counts for incomplete imports, and reserved trade and Gravity retries. Migration 0027 indexes receipt quantities for each release and member. The live query adjusts only the wallets that received probable rewards and keeps the full ledger calculation for archived buyers.
 
 [Phase 7](audit/INTEGRITY.md#phase-7-wallet-gravity-trades-and-estimates) adds retryable Base Gravity reveals, trade metadata and trader membership. Gravity capture and poll reconciliation are separate. Import a Gravity summary and every wallet file in its manifest together on a disposable shadow only. Check [secondary reconciliation](audit/secondary-reconcile.sql) before comparing with any other snapshot.
 

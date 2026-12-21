@@ -8,6 +8,7 @@ import { measureStorage } from "./storage-health";
 import {
   cardWallets,
   dayWallets,
+  liveBuyerSummary,
   receiptLedger,
   rewardCount,
   rewardWallets,
@@ -585,6 +586,8 @@ export async function recomputeSaleRoundsInD1(
         }
       }
     }
+    const archived = groups.length > 0 && await rawD1
+      .prepare("SELECT 1 FROM archived_buyers LIMIT 1").first();
     for (let i = 0; i < groups.length; i += 40) {
       const slice = groups.slice(i, i + 40);
       const slugs = slice.map((r) => r.slug);
@@ -595,6 +598,29 @@ export async function recomputeSaleRoundsInD1(
               .map((slug) => [slug, r.slug, colBySlug.get(slug)!.memberId])
           : [],
       );
+      const args = [JSON.stringify(slugs), JSON.stringify(affected)];
+      if (!archived) {
+        const { results } = await rawD1.prepare(liveBuyerSummary).bind(...args)
+          .all<{ slug: string; member: string | null; cnt: number; volume: number; top_mints: number }>();
+        // Nonpositive legacy receipts need the full positive-balance calculation.
+        if (results.every((r) => r.cnt >= 0)) {
+          for (const row of results) {
+            if (row.member === null) {
+              if (row.cnt > 0) {
+                exactRoundBuyersMap.set(row.slug, row.cnt);
+                ledgerVolume.set(row.slug, row.volume);
+              }
+            } else {
+              exactMemberBuyersMap.set(row.slug + "|" + row.member, {
+                uniqueBuyers: row.cnt,
+                topBuyerMints: row.top_mints,
+                covered: row.volume,
+              });
+            }
+          }
+          continue;
+        }
+      }
       // Use the new collection mapping even before links have been published.
       // Subtract at (round, member, wallet) before DISTINCT and MAX.
       const ledger = `WITH requested AS (SELECT DISTINCT value FROM json_each(?)),
@@ -609,7 +635,6 @@ export async function recomputeSaleRoundsInD1(
         FROM receipts b LEFT JOIN rewards r
           ON b.round_slug = r.slug AND b.member_id = r.member AND b.wallet = r.wallet
       )`;
-      const args = [JSON.stringify(slugs), JSON.stringify(affected)];
       const [roundRes, memberRes] = await rawD1.batch([
         rawD1
           .prepare(

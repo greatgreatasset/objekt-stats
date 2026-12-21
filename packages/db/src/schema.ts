@@ -931,6 +931,7 @@ export const liveRoundBuyers = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.roundSlug, t.memberId, t.wallet] }),
     index("idx_lrb_round_wallet").on(t.roundSlug, t.wallet),
+    index("idx_lrb_member_quantity").on(t.roundSlug, t.memberId, t.mintCount),
     index("idx_lrb_last_mint").on(t.lastMintAt),
   ],
 );

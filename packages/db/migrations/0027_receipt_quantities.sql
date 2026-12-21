@@ -1,0 +1,1 @@
+CREATE INDEX `idx_lrb_member_quantity` ON `live_round_buyers` (`round_slug`,`member_id`,`mint_count`);

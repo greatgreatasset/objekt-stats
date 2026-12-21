@@ -43,6 +43,51 @@ export const receiptLedger = `
   ) GROUP BY round_slug,member_id,wallet
 `;
 
+// With no archived buyers, the primary key already identifies one receipt
+// per (round, member, wallet). Count its quantity using the covering index.
+// Only reward recipients need a keyed lookup or a change to a quantity bin.
+export const liveBuyerSummary = `
+  WITH requested AS (SELECT DISTINCT value FROM json_each(?)),
+  targets AS (
+    SELECT value->>0 AS card, value->>1 AS slug, value->>2 AS member FROM json_each(?)
+  ), rewards AS (
+    SELECT slug, member, wallet, COUNT(*) AS n FROM (${rewardWallets})
+    GROUP BY slug, member, wallet
+  ), adjusted AS MATERIALIZED (
+    SELECT r.slug, r.member, r.wallet, b.mint_count AS original, b.mint_count-r.n AS qty
+    FROM rewards r CROSS JOIN live_round_buyers b
+    WHERE b.round_slug=r.slug AND b.member_id=r.member AND b.wallet=r.wallet
+  ), bins AS (
+    SELECT round_slug AS slug, member_id AS member, mint_count AS qty, COUNT(*) AS n
+    FROM live_round_buyers WHERE round_slug IN (SELECT value FROM requested)
+    GROUP BY round_slug, member_id, mint_count
+    UNION ALL SELECT slug, member, original, -1 FROM adjusted
+    UNION ALL SELECT slug, member, qty, 1 FROM adjusted WHERE qty>0
+  ), remaining AS (
+    SELECT slug, member, qty, SUM(n) AS n FROM bins
+    GROUP BY slug, member, qty HAVING SUM(n)>0
+  ), members AS MATERIALIZED (
+    SELECT slug, member, SUM(n) AS cnt, SUM(n*qty) AS volume, MAX(qty) AS top_mints
+    FROM remaining WHERE qty>0 GROUP BY slug, member
+  ), removed AS (
+    -- A wallet that still has a positive quantity for any other member
+    -- remains in the distinct round count.
+    SELECT a.slug, a.wallet FROM adjusted a WHERE a.qty<=0
+    GROUP BY a.slug, a.wallet HAVING COUNT(*)=(
+      SELECT COUNT(*) FROM live_round_buyers b WHERE b.round_slug=a.slug AND b.wallet=a.wallet
+    )
+  )
+  SELECT slug, member, cnt, volume, top_mints FROM members
+  UNION ALL
+  SELECT r.value, NULL,
+    (SELECT COUNT(DISTINCT wallet) FROM live_round_buyers WHERE round_slug=r.value)
+      - (SELECT COUNT(*) FROM removed WHERE slug=r.value),
+    (SELECT COALESCE(SUM(volume),0) FROM members WHERE slug=r.value), 0
+  FROM requested r
+  UNION ALL
+  SELECT DISTINCT slug, NULL, -1, 0, 0 FROM bins WHERE qty<=0
+`;
+
 export const roundCoverage = `
   WITH cards AS (SELECT collection_slug FROM sale_round_collections WHERE round_slug=?),
   receipts AS (
