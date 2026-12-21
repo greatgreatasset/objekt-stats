@@ -3,12 +3,18 @@ import {
   Outlet,
   Scripts,
   createRootRoute,
+  retainSearchParams,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Layout } from "../components/Layout";
 import appCss from "../styles/app.css?url";
 
 export const Route = createRootRoute({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { evidence?: "confirmed" } =>
+    search.evidence === "confirmed" ? { evidence: "confirmed" } : {},
+  search: { middlewares: [retainSearchParams(["evidence"])] },
   head: () => ({
     meta: [
       { charSet: "utf-8" },

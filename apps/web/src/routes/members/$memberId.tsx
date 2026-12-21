@@ -18,8 +18,11 @@ import { fullRosterLabel, isFullRosterRound } from "../../lib/roster-scope";
 import { getMemberDetail } from "../../lib/server/queries";
 
 export const Route = createFileRoute("/members/$memberId")({
-  loader: async ({ params }) => {
-    const data = await getMemberDetail({ data: params.memberId });
+  loaderDeps: ({ search }) => ({ evidence: search.evidence }),
+  loader: async ({ params, deps }) => {
+    const data = await getMemberDetail({
+      data: { id: params.memberId, ...deps },
+    });
     if (!data) throw notFound();
     return data;
   },
@@ -593,9 +596,9 @@ function MemberDetailPage() {
                       >
                         {r.title}
                       </Link>
-                      {!r.includeInPopularity && (
+                      {(!r.includeInPopularity || r.confidence) && (
                         <span className="ml-2 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {releaseType(r.saleMechanic)}
+                          {releaseType(r.saleMechanic, r.confidence)}
                         </span>
                       )}
                     </td>

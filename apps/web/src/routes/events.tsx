@@ -9,8 +9,11 @@ export const Route = createFileRoute("/events")({
   ): { artist?: ArtistSlug } => ({
     artist: search.artist === "artms" ? "artms" : undefined,
   }),
-  loaderDeps: ({ search }) => ({ artist: search.artist ?? "triples" }),
-  loader: ({ deps }) => getEventsWithImpact({ data: deps.artist }),
+  loaderDeps: ({ search }) => ({
+    artist: search.artist ?? "triples",
+    evidence: search.evidence,
+  }),
+  loader: ({ deps }) => getEventsWithImpact({ data: deps }),
   component: EventsPage,
 });
 

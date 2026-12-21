@@ -1,7 +1,7 @@
 import { unpackHistory } from "../../lib/trend-history";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowDown, Eye, EyeOff } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readableHexOnDark, TrendChart } from "../../components/TrendChart";
 import {
   expectedFullRosterSize,
@@ -18,8 +18,11 @@ export const Route = createFileRoute("/members/")({
   ): { artist?: ArtistSlug } => ({
     artist: search.artist === "artms" ? "artms" : undefined,
   }),
-  loaderDeps: ({ search }) => ({ artist: search.artist ?? "triples" }),
-  loader: ({ deps }) => getMemberTrends({ data: deps.artist }),
+  loaderDeps: ({ search }) => ({
+    artist: search.artist ?? "triples",
+    evidence: search.evidence,
+  }),
+  loader: ({ deps }) => getMemberTrends({ data: deps }),
   head: ({ loaderData }) => {
     const name = loaderData?.artist?.name ?? "COSMO";
     const title = name + " member trends · Objekt Stats";
@@ -124,8 +127,11 @@ function MembersPage() {
 
   const hasStats = scopedRounds.length > 0;
 
-  // Reset selected members and scope cleanly when switching tripleS <-> ARTMS
+  // Preserve the user's chart selection when only the evidence changes.
+  const lastArtist = useRef(artistSlug);
   useEffect(() => {
+    if (lastArtist.current === artistSlug) return;
+    lastArtist.current = artistSlug;
     setSelectedIds(computeInitialSelected(data.members));
     setRosterScope("full");
     setTableScope("all");
@@ -335,8 +341,8 @@ function MembersPage() {
               {scopedRounds.length}
             </span>{" "}
             {hasPartialRounds && effectiveRosterScope === "full"
-              ? `full-roster (${fullRosterTag}) paid rounds`
-              : "paid popularity rounds"}
+              ? `full-roster (${fullRosterTag}) ranked drops`
+              : "ranked drops"}
             {hasPartialRounds && effectiveRosterScope === "full" && (
               <span className="text-zinc-500">
                 {" "}
@@ -344,7 +350,13 @@ function MembersPage() {
               </span>
             )}
             . Ranked by <strong className="text-zinc-200">Unique Buyers</strong>{" "}
-            by default so a large order from one wallet counts once per member.
+            by default so a large order from one wallet counts once per member.{" "}
+            <span className="text-zinc-300">
+              {scopedRounds.filter((r) => r.confidence !== "probable").length}{" "}
+              confirmed ·{" "}
+              {scopedRounds.filter((r) => r.confidence === "probable").length}{" "}
+              probable in this view
+            </span>
           </p>
         </div>
 
@@ -352,8 +364,8 @@ function MembersPage() {
           <div>
             <div className="text-xs text-zinc-400">
               {hasPartialRounds && effectiveRosterScope === "full"
-                ? `Paid ${fullRosterTag} Rounds`
-                : "Paid Popularity Rounds"}
+                ? `${fullRosterTag} ranked drops`
+                : "Ranked drops"}
             </div>
             <div className="mt-0.5 flex items-baseline gap-2">
               <span className="font-mono text-xl font-semibold text-white tabular-nums">
@@ -384,7 +396,7 @@ function MembersPage() {
             <>
               <div className="hidden sm:block h-7 w-px bg-zinc-800 self-center" />
               <div>
-                <div className="text-xs text-zinc-400">Latest Paid Round</div>
+                <div className="text-xs text-zinc-400">Latest ranked drop</div>
                 <div className="mt-0.5 flex items-baseline gap-2">
                   <Link
                     to="/rounds/$slug"

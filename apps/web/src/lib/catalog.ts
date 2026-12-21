@@ -22,6 +22,7 @@ export const catalogSorts = {
   members: "Most members",
 } as const;
 export type CatalogSearch = {
+  evidence?: "confirmed";
   artist?: "artms";
   q?: string;
   season?: string;
@@ -37,6 +38,7 @@ export function catalogSearch(raw: Record<string, unknown>): CatalogSearch {
       : "";
   const page = Number(raw.page);
   return {
+    ...(raw.evidence === "confirmed" ? { evidence: "confirmed" as const } : {}),
     artist: raw.artist === "artms" ? "artms" : undefined,
     q: query || undefined,
     season:
@@ -75,7 +77,12 @@ const mechanics: Record<string, string> = {
   dual_distribution: "Shop & giveaway",
   mixed: "Mixed distribution",
 };
-export function releaseType(value: string) {
+export function releaseType(
+  value: string,
+  confidence?: "confirmed" | "probable",
+) {
+  if (confidence)
+    return confidence === "probable" ? "Probable choice" : "Confirmed choice";
   return Object.hasOwn(mechanics, value) ? mechanics[value] : "Under review";
 }
 

@@ -50,16 +50,36 @@ function MethodologyPage() {
 
       <section className="space-y-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6">
         <h2 className="text-lg font-semibold text-white">
-          2. Filtering Sale Mechanics
+          <span id="member-choice" className="scroll-mt-28">
+            2. Member choice and popularity
+          </span>
         </h2>
         <p className="text-sm leading-relaxed text-zinc-300">
-          Not every Objekt mint measures individual member demand:
+          <strong>Confirmed + probable</strong> is the default. Switch to{" "}
+          <strong>Confirmed only</strong> to compare rankings, rolling averages
+          and alerts using documented member choice alone. Share the URL to keep
+          your selection.
         </p>
         <ul className="list-disc space-y-2 pl-5 text-sm text-zinc-400">
           <li>
-            <strong>Member-Selectable Drops (Included by Default):</strong>{" "}
-            Public digital releases where buyers choose a specific member — the
-            cleanest signal of relative demand.
+            <strong>Confirmed.</strong> These drops have documented selection
+            rules, including standard selectable digital editions and scheduled
+            sales for individual members. A random card number can still come
+            from a chosen member.
+          </li>
+          <li>
+            <strong>Probable.</strong> These reviewed Double Class shop
+            campaigns have consistent card listings and a strong pattern of
+            single-member deliveries across different numbers. For this review,
+            at least 90% of 100 or more multi-card deliveries per campaign went
+            to a single member’s cards. A pack could also assign one member at
+            random, so these drops remain probable. A generic shop listing alone
+            never qualifies a release. Conflicting offers stay under review.
+          </li>
+          <li>
+            The ranking filter does not change supply, Spin deductions, prices,
+            earnings, or seasonal cutoffs. Wallets estimate participation and do
+            not identify individuals. Neither setting verifies payment.
           </li>
           <li>
             <strong>Solo-Member Shop Drops (Tracked, Excluded from Rank Trends):</strong>{" "}
@@ -330,7 +350,7 @@ function MethodologyPage() {
             types and descriptions let us automatically identify and exclude
             free promotional voting drops, set-completion bonus cards, tour
             attendance perks, offline pop-up exclusives, and monthly Pass+
-            subscription drops from paid shop popularity averages.
+            subscription drops from member popularity averages.
           </li>
           <li>
             <strong>Automatic Free Event &amp; Pass+ Detection:</strong> In{" "}
@@ -473,13 +493,17 @@ function MethodologyPage() {
             candidate exceed its lead. It cannot establish how voters would have acted under another rule.
           </li>
           <li>
-            <strong>Member Backing vs. Objekt Sales &amp; Wallet History:</strong>{" "}
+            <strong>
+              Member Backing vs. Objekt Demand &amp; Wallet History:
+            </strong>{" "}
             Solo member-selection Gravities normalize each member&apos;s COMO
-            share against the poll mean (<code className="text-zinc-200">1.00&times;</code>
-            ) so 8-member 2022 polls and 24-member 2026 polls compare fairly
-            against Objekt Sales Relative Share Index. Personal voting histories
-            on <code className="text-zinc-200">/wallet</code> cover the selected or linked Base, Abstract and Polygon addresses alongside live
-            Base COMO balances for current COSMO accounts.
+            share against the poll mean (
+            <code className="text-zinc-200">1.00&times;</code>) so 8-member 2022
+            polls and 24-member 2026 polls compare fairly against the average
+            relative mint share for the selected popularity sample. Personal
+            voting histories on <code className="text-zinc-200">/wallet</code>{" "}
+            cover the selected or linked Base, Abstract and Polygon addresses
+            alongside live Base COMO balances for current COSMO accounts.
           </li>
         </ul>
       </section>

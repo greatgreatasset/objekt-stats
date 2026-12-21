@@ -1,3 +1,9 @@
+import {
+  artistRequest,
+  rankingScope,
+  rankedHistory,
+  historyFields,
+} from "./popularity";
 import { packHistory } from "../trend-history";
 import { catalogSearch, type CatalogSearch } from "../catalog";
 import { readCatalog } from "./catalog-query";
@@ -98,13 +104,23 @@ async function loadArtistEventsWithMembers(
   }));
 }
 
+type DetailRequest = { id: string; evidence?: "confirmed" };
+function detailRequest(input: string | DetailRequest) {
+  return {
+    id: (typeof input === "string" ? input : input.id).trim(),
+    confirmedOnly: typeof input === "object" && input.evidence === "confirmed",
+  };
+}
+
 export const getReleaseCatalog = createServerFn({ method: "GET" })
   .validator((input: CatalogSearch) => catalogSearch(input ?? {}))
   .handler(({ data }) => readCatalog(env.DB, data));
 
 export const getArtistOverview = createServerFn({ method: "GET" })
-  .validator((artistId?: string) => normalizeArtist(artistId))
-  .handler(async ({ data: artistId }) => {
+  .validator(artistRequest)
+  .handler(async ({ data: { artistId, confirmedOnly } }) => {
+    const scope = await rankingScope(env.DB, artistId, confirmedOnly);
+    const history = await rankedHistory(env.DB, artistId, scope);
     const db = createDb(env.DB);
 
     const [artist] = await db
@@ -201,7 +217,7 @@ export const getArtistOverview = createServerFn({ method: "GET" })
         eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
       )
       .where(
-        sql`${saleRounds.artistId} = ${artistId} AND ${saleRounds.includeInPopularity} = 1 AND ${saleRounds.uniqueBuyers} >= ${minBuyers}`,
+        sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate} AND ${saleRounds.uniqueBuyers} >= ${minBuyers}`,
       )
       .groupBy(saleRoundMemberStats.memberId);
 
@@ -247,41 +263,57 @@ export const getArtistOverview = createServerFn({ method: "GET" })
       Date.now() - 72 * 3_600_000,
     ).toISOString();
 
-    const anomalyRows = await db
-      .select({
-        roundSlug: saleRoundMemberStats.roundSlug,
-        roundTitle: saleRounds.title,
-        startAt: saleRounds.startAt,
-        memberId: saleRoundMemberStats.memberId,
-        rank: saleRoundMemberStats.rank,
-        uniqueBuyersRank: saleRoundMemberStats.uniqueBuyersRank,
-        rankDeltaPrev: saleRoundMemberStats.rankDeltaPrev,
-        relativeIndex: saleRoundMemberStats.relativeIndex,
-        uniqueBuyersRelativeIndex:
-          saleRoundMemberStats.uniqueBuyersRelativeIndex,
-        rolling5RelativeIndex: saleRoundMemberStats.rolling5RelativeIndex,
-        rolling5Rank: saleRoundMemberStats.rolling5Rank,
-        zScore: saleRoundMemberStats.zScore,
-        mintCount: saleRoundMemberStats.mintCount,
-        uniqueBuyers: saleRoundMemberStats.uniqueBuyers,
-        roundUniqueBuyers: saleRounds.uniqueBuyers,
-        participatingMembers: saleRounds.participatingMembers,
-        anomalyDirection: saleRoundMemberStats.anomalyDirection,
-        anomalyReason: saleRoundMemberStats.anomalyReason,
-      })
-      .from(saleRoundMemberStats)
-      .innerJoin(
-        saleRounds,
-        eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
+    const mature = history?.all
+      .filter(
+        (r) =>
+          r.startAt <=
+          (["First", "Motion"].includes(r.objektClass)
+            ? seasonalMaturityCutoffIso
+            : shopMaturityCutoffIso),
       )
-      .where(
-        sql`${saleRounds.artistId} = ${artistId} AND ${saleRounds.includeInPopularity} = 1 AND ${saleRoundMemberStats.isAnomaly} = 1 AND (CASE WHEN ${saleRounds.objektClass} IN ('First', 'Motion') THEN ${saleRounds.startAt} <= ${seasonalMaturityCutoffIso} ELSE ${saleRounds.startAt} <= ${shopMaturityCutoffIso} END)`,
-      )
-      .orderBy(
-        desc(saleRounds.startAt),
-        desc(saleRoundMemberStats.uniqueBuyers),
-      )
-      .limit(8);
+      .sort(
+        (a, b) =>
+          b.startAt.localeCompare(a.startAt) ||
+          b.roundSlug.localeCompare(a.roundSlug) ||
+          b.uniqueBuyers - a.uniqueBuyers,
+      );
+    const anomalyRows = mature
+      ? mature.filter((r) => r.isAnomaly).slice(0, 8)
+      : await db
+          .select({
+            roundSlug: saleRoundMemberStats.roundSlug,
+            roundTitle: saleRounds.title,
+            startAt: saleRounds.startAt,
+            memberId: saleRoundMemberStats.memberId,
+            rank: saleRoundMemberStats.rank,
+            uniqueBuyersRank: saleRoundMemberStats.uniqueBuyersRank,
+            rankDeltaPrev: saleRoundMemberStats.rankDeltaPrev,
+            relativeIndex: saleRoundMemberStats.relativeIndex,
+            uniqueBuyersRelativeIndex:
+              saleRoundMemberStats.uniqueBuyersRelativeIndex,
+            rolling5RelativeIndex: saleRoundMemberStats.rolling5RelativeIndex,
+            rolling5Rank: saleRoundMemberStats.rolling5Rank,
+            zScore: saleRoundMemberStats.zScore,
+            mintCount: saleRoundMemberStats.mintCount,
+            uniqueBuyers: saleRoundMemberStats.uniqueBuyers,
+            roundUniqueBuyers: saleRounds.uniqueBuyers,
+            participatingMembers: saleRounds.participatingMembers,
+            anomalyDirection: saleRoundMemberStats.anomalyDirection,
+            anomalyReason: saleRoundMemberStats.anomalyReason,
+          })
+          .from(saleRoundMemberStats)
+          .innerJoin(
+            saleRounds,
+            eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
+          )
+          .where(
+            sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate} AND ${saleRoundMemberStats.isAnomaly} = 1 AND (CASE WHEN ${saleRounds.objektClass} IN ('First', 'Motion') THEN ${saleRounds.startAt} <= ${seasonalMaturityCutoffIso} ELSE ${saleRounds.startAt} <= ${shopMaturityCutoffIso} END)`,
+          )
+          .orderBy(
+            desc(saleRounds.startAt),
+            desc(saleRoundMemberStats.uniqueBuyers),
+          )
+          .limit(8);
 
     const anomalies = anomalyRows.map((a) => {
       const m = memberById.get(a.memberId);
@@ -310,33 +342,35 @@ export const getArtistOverview = createServerFn({ method: "GET" })
       };
     });
 
-    const recentMoversRows = await db
-      .select({
-        roundSlug: saleRoundMemberStats.roundSlug,
-        roundTitle: saleRounds.title,
-        startAt: saleRounds.startAt,
-        participatingMembers: saleRounds.participatingMembers,
-        roundUniqueBuyers: saleRounds.uniqueBuyers,
-        memberId: saleRoundMemberStats.memberId,
-        rank: saleRoundMemberStats.rank,
-        uniqueBuyersRank: saleRoundMemberStats.uniqueBuyersRank,
-        rankDeltaPrev: saleRoundMemberStats.rankDeltaPrev,
-        relativeIndex: saleRoundMemberStats.relativeIndex,
-        uniqueBuyersRelativeIndex:
-          saleRoundMemberStats.uniqueBuyersRelativeIndex,
-        mintCount: saleRoundMemberStats.mintCount,
-        uniqueBuyers: saleRoundMemberStats.uniqueBuyers,
-      })
-      .from(saleRoundMemberStats)
-      .innerJoin(
-        saleRounds,
-        eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
-      )
-      .where(
-        sql`${saleRounds.artistId} = ${artistId} AND ${saleRounds.includeInPopularity} = 1 AND ${saleRoundMemberStats.rankDeltaPrev} IS NOT NULL AND ${saleRoundMemberStats.rankDeltaPrev} != 0 AND (CASE WHEN ${saleRounds.objektClass} IN ('First', 'Motion') THEN ${saleRounds.startAt} <= ${seasonalMaturityCutoffIso} ELSE ${saleRounds.startAt} <= ${shopMaturityCutoffIso} END)`,
-      )
-      .orderBy(desc(saleRounds.startAt))
-      .limit(180);
+    const recentMoversRows = mature
+      ? mature.filter((r) => !!r.rankDeltaPrev).slice(0, 180)
+      : await db
+          .select({
+            roundSlug: saleRoundMemberStats.roundSlug,
+            roundTitle: saleRounds.title,
+            startAt: saleRounds.startAt,
+            participatingMembers: saleRounds.participatingMembers,
+            roundUniqueBuyers: saleRounds.uniqueBuyers,
+            memberId: saleRoundMemberStats.memberId,
+            rank: saleRoundMemberStats.rank,
+            uniqueBuyersRank: saleRoundMemberStats.uniqueBuyersRank,
+            rankDeltaPrev: saleRoundMemberStats.rankDeltaPrev,
+            relativeIndex: saleRoundMemberStats.relativeIndex,
+            uniqueBuyersRelativeIndex:
+              saleRoundMemberStats.uniqueBuyersRelativeIndex,
+            mintCount: saleRoundMemberStats.mintCount,
+            uniqueBuyers: saleRoundMemberStats.uniqueBuyers,
+          })
+          .from(saleRoundMemberStats)
+          .innerJoin(
+            saleRounds,
+            eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
+          )
+          .where(
+            sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate} AND ${saleRoundMemberStats.rankDeltaPrev} IS NOT NULL AND ${saleRoundMemberStats.rankDeltaPrev} != 0 AND (CASE WHEN ${saleRounds.objektClass} IN ('First', 'Motion') THEN ${saleRounds.startAt} <= ${seasonalMaturityCutoffIso} ELSE ${saleRounds.startAt} <= ${shopMaturityCutoffIso} END)`,
+          )
+          .orderBy(desc(saleRounds.startAt))
+          .limit(180);
 
     // Pick the latest qualifying round that has BOTH risers and fallers so the card never
     // renders a blank half-box when an 8-member drop had a single 1-spot swap.
@@ -415,9 +449,9 @@ export const getArtistOverview = createServerFn({ method: "GET" })
     const [roundTotals] = await db
       .select({
         roundCount: sql<number>`count(*)`,
-        popularityRoundCount: sql<number>`sum(case when ${saleRounds.includeInPopularity} = 1 then 1 else 0 end)`,
+        popularityRoundCount: sql<number>`sum(case when ${scope.predicate} then 1 else 0 end)`,
         randomPackRoundCount: sql<number>`sum(case when ${saleRounds.saleMechanic} in ('random_pack', 'unit_random') then 1 else 0 end)`,
-        qualifyingPopularityRoundCount: sql<number>`sum(case when ${saleRounds.includeInPopularity} = 1 and ${saleRounds.uniqueBuyers} >= ${minBuyers} then 1 else 0 end)`,
+        qualifyingPopularityRoundCount: sql<number>`sum(case when ${scope.predicate} and ${saleRounds.uniqueBuyers} >= ${minBuyers} then 1 else 0 end)`,
         estGrossUsd: estimatedGross,
       })
       .from(saleRounds)
@@ -505,6 +539,7 @@ export const getArtistOverview = createServerFn({ method: "GET" })
     }
 
     const enrichedRounds = roundList.map((r) => {
+      const confidence = scope.levels.get(r.slug);
       const topSeller = roundTopByMints.get(r.slug) ?? null;
       const topSellerByBuyers = roundTopByBuyers.get(r.slug) ?? null;
       const isBuyersLowerBound = Boolean(
@@ -515,6 +550,10 @@ export const getArtistOverview = createServerFn({ method: "GET" })
       );
       return {
         ...r,
+        ...(confidence && {
+          confidence,
+          includeInPopularity: scope.added.has(r.slug),
+        }),
         topSeller,
         topSellerByBuyers,
         isBuyersLowerBound,
@@ -603,6 +642,7 @@ export const getArtistOverview = createServerFn({ method: "GET" })
                 isBuyersLowerBound,
                 topSeller,
                 topSellerByBuyers,
+                confidence: scope.levels.get(slug),
               }),
             ),
       anomalies,
@@ -665,8 +705,8 @@ export const getRoundSuccessors = createServerFn({ method: "GET" })
   });
 
 export const getRoundDetail = createServerFn({ method: "GET" })
-  .validator((slug: string) => slug.trim())
-  .handler(async ({ data: slug }) => {
+  .validator(detailRequest)
+  .handler(async ({ data: { id: slug, confirmedOnly } }) => {
     const db = createDb(env.DB);
 
     if (!isHistoryShadow(env.DB)) {
@@ -690,6 +730,12 @@ export const getRoundDetail = createServerFn({ method: "GET" })
 
     if (!round) return null;
 
+    const scope = await rankingScope(env.DB, round.artistId, confirmedOnly);
+    const confidence = scope.levels.get(slug);
+    const history =
+      round.includeInPopularity || scope.added.has(slug)
+        ? await rankedHistory(env.DB, round.artistId, scope)
+        : null;
     const memberRows = await db
       .select()
       .from(members)
@@ -888,7 +934,13 @@ export const getRoundDetail = createServerFn({ method: "GET" })
       .flatMap((t) => (t && Date.parse(t) > now ? [Date.parse(t)] : []))
       .sort((a, b) => a - b)[0];
     return {
-      round,
+      round: {
+        ...round,
+        ...(confidence && {
+          confidence,
+          includeInPopularity: scope.added.has(slug),
+        }),
+      },
       nextBoundary,
       refreshing: window
         ? (!window.start || Date.parse(window.start) <= now) &&
@@ -921,6 +973,7 @@ export const getRoundDetail = createServerFn({ method: "GET" })
         const apollo = apolloByMemberId.get(s.memberId) ?? null;
         return {
           ...s,
+          ...historyFields(history, slug, s.memberId),
           memberCode: m?.code ?? "",
           memberName: m?.name ?? s.memberId,
           memberFullName: m?.fullName ?? "",
@@ -965,13 +1018,13 @@ export const getRoundDetail = createServerFn({ method: "GET" })
   });
 
 export const getMembersMatrix = createServerFn({ method: "GET" })
-  .validator((artistId?: string) => normalizeArtist(artistId))
-  .handler(({ data }) => loadMatrix(data));
+  .validator(artistRequest)
+  .handler(({ data }) => loadMatrix(data.artistId, data.confirmedOnly));
 
 export const getMemberTrends = createServerFn({ method: "GET" })
-  .validator((artistId?: string) => normalizeArtist(artistId))
+  .validator(artistRequest)
   .handler(async ({ data }) => {
-    const matrix = await loadMatrix(data);
+    const matrix = await loadMatrix(data.artistId, data.confirmedOnly);
     const indices = new Map(matrix.rounds.map((r, i) => [r.slug, i]));
     return {
       ...matrix,
@@ -982,7 +1035,8 @@ export const getMemberTrends = createServerFn({ method: "GET" })
     };
   });
 
-async function loadMatrix(artistId: ArtistSlug) {
+async function loadMatrix(artistId: ArtistSlug, confirmedOnly: boolean) {
+  const scope = await rankingScope(env.DB, artistId, confirmedOnly);
   const db = createDb(env.DB);
 
   const [artist] = await db
@@ -1002,7 +1056,7 @@ async function loadMatrix(artistId: ArtistSlug) {
     .select()
     .from(saleRounds)
     .where(
-      sql`${saleRounds.artistId} = ${artistId} AND ${saleRounds.includeInPopularity} = 1 AND ${saleRounds.uniqueBuyers} >= ${minBuyers}`,
+      sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate} AND ${saleRounds.uniqueBuyers} >= ${minBuyers}`,
     )
     .orderBy(asc(saleRounds.startAt), asc(saleRounds.slug));
 
@@ -1039,10 +1093,15 @@ async function loadMatrix(artistId: ArtistSlug) {
             eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
           )
           .where(
-            sql`${saleRounds.artistId} = ${artistId} AND ${saleRounds.includeInPopularity} = 1 AND ${saleRounds.uniqueBuyers} >= ${minBuyers}`,
+            sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate} AND ${saleRounds.uniqueBuyers} >= ${minBuyers}`,
           )
       : [];
 
+  if (scope.added.size) {
+    const history = await rankedHistory(env.DB, artistId, scope);
+    for (const s of statRows)
+      Object.assign(s, historyFields(history, s.roundSlug, s.memberId));
+  }
   const statsByMember = new Map<string, typeof statRows>();
   for (const s of statRows) {
     const arr = statsByMember.get(s.memberId) ?? [];
@@ -1196,6 +1255,7 @@ async function loadMatrix(artistId: ArtistSlug) {
   return {
     artist: artist ?? null,
     rounds: popRounds.map((r) => ({
+      ...(scope.levels.has(r.slug) && { confidence: scope.levels.get(r.slug) }),
       slug: r.slug,
       title: r.title,
       season: r.season,
@@ -1219,8 +1279,8 @@ async function loadMatrix(artistId: ArtistSlug) {
 }
 
 export const getMemberDetail = createServerFn({ method: "GET" })
-  .validator((memberId: string) => memberId.trim())
-  .handler(async ({ data: memberId }) => {
+  .validator(detailRequest)
+  .handler(async ({ data: { id: memberId, confirmedOnly } }) => {
     const db = createDb(env.DB);
 
     const [member] = await db
@@ -1231,7 +1291,9 @@ export const getMemberDetail = createServerFn({ method: "GET" })
 
     if (!member) return null;
 
-    const roundHistory = await db
+    const scope = await rankingScope(env.DB, member.artistId, confirmedOnly);
+    const history = await rankedHistory(env.DB, member.artistId, scope);
+    const storedHistory = await db
       .select({
         roundSlug: saleRounds.slug,
         title: saleRounds.title,
@@ -1269,6 +1331,17 @@ export const getMemberDetail = createServerFn({ method: "GET" })
       .where(eq(saleRoundMemberStats.memberId, memberId))
       .orderBy(desc(saleRounds.startAt), desc(saleRounds.slug));
 
+    const roundHistory = storedHistory.map((r) => {
+      const confidence = scope.levels.get(r.roundSlug);
+      return {
+        ...r,
+        ...historyFields(history, r.roundSlug, memberId),
+        ...(confidence && {
+          confidence,
+          includeInPopularity: scope.added.has(r.roundSlug),
+        }),
+      };
+    });
     const classMap = new Map<
       string,
       {
@@ -1707,8 +1780,9 @@ export const getEarningsDataset = createServerFn({ method: "GET" })
   });
 
 export const getEventsWithImpact = createServerFn({ method: "GET" })
-  .validator((artistId?: string) => normalizeArtist(artistId))
-  .handler(async ({ data: artistId }) => {
+  .validator(artistRequest)
+  .handler(async ({ data: { artistId, confirmedOnly } }) => {
+    const scope = await rankingScope(env.DB, artistId, confirmedOnly);
     const db = createDb(env.DB);
     const [artist] = await db
       .select()
@@ -1739,6 +1813,8 @@ export const getEventsWithImpact = createServerFn({ method: "GET" })
 
     // The sealed website/1 adapter verifies the original timeline digest.
     // Live pages use the same duration and participant test as round detail.
+    for (const r of allRounds)
+      if (scope.added.has(r.slug)) r.includeInPopularity = true;
     const frozen = isHistoryShadow(env.DB);
     const participants = new Map<string, string[]>();
     if (!frozen) {

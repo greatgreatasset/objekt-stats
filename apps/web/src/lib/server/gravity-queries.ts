@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { artistRequest, rankingScope } from "./popularity";
 import { env } from "cloudflare:workers";
 import {
   artists,
@@ -71,10 +72,6 @@ async function checkPolls(
       p.comoWinnerCandidateId !== p.voterWinnerCandidateId;
     if (p.comoWinnerCandidateId === null) p.decisiveTopVoters = null;
   }
-}
-
-function normalizeArtist(input?: string): GravityArtistSlug {
-  return input?.toLowerCase() === "artms" ? "artms" : "triples";
 }
 
 function round2(n: number): number {
@@ -188,12 +185,10 @@ export interface MemberGravityVsObjektRow {
 }
 
 export const getGravityOverview = createServerFn({ method: "GET" })
-  .validator((input: { artist?: string }) => ({
-    artist: normalizeArtist(input?.artist),
-  }))
+  .validator(artistRequest)
   .handler(async ({ data }) => {
     const db = createDb(env.DB);
-    const artistId = data.artist;
+    const artistId = data.artistId;
     const nowMs = Date.now();
     const serverNowIso = new Date(nowMs).toISOString();
 
@@ -519,43 +514,41 @@ export const getGravityOverview = createServerFn({ method: "GET" })
       };
     });
 
-    // Member Gravity Backing vs. Objekt Sales Correlation
-    const [artistMembers, popRoundRows, allTimeMemberRows] = await Promise.all([
+    // Only the Objekt comparison uses the selected popularity sample.
+    const [artistMembers, scope, allTimeMemberRows] = await Promise.all([
       db
         .select()
         .from(members)
         .where(eq(members.artistId, artistId))
         .orderBy(asc(members.memberOrder)),
-      db
-        .select({ slug: saleRounds.slug })
-        .from(saleRounds)
-        .where(eq(saleRounds.artistId, artistId)),
+      rankingScope(env.DB, artistId, data.confirmedOnly),
       db
         .select()
         .from(memberAllTimeStats)
         .where(eq(memberAllTimeStats.artistId, artistId)),
     ]);
 
-    const popRoundSlugs = popRoundRows.map((r) => r.slug);
-    const objektIndexAcc = new Map<string, { sum: number; count: number }>();
-    if (popRoundSlugs.length > 0) {
-      // Load popularity-eligible round stats to compute each member's average Objekt Relative Share Index
-      const roundStats = await env.DB.prepare(
-        `SELECT s.member_id, AVG(s.relative_index) AS avg_rel, COUNT(*) AS cnt
-         FROM sale_round_member_stats s
-         INNER JOIN sale_rounds r ON r.slug = s.round_slug
-         WHERE r.artist_id = ? AND r.include_in_popularity = 1 AND r.sale_mechanic != 'reward'
-         GROUP BY s.member_id`,
+    const roundStats = await db
+      .select({
+        memberId: saleRoundMemberStats.memberId,
+        avg: sql<number>`avg(${saleRoundMemberStats.relativeIndex})`,
+        count: sql<number>`count(*)`,
+      })
+      .from(saleRoundMemberStats)
+      .innerJoin(
+        saleRounds,
+        eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
       )
-        .bind(artistId)
-        .all<{ member_id: string; avg_rel: number; cnt: number }>();
-      for (const r of roundStats.results ?? []) {
-        objektIndexAcc.set(r.member_id, {
-          sum: Number(r.avg_rel ?? 0),
-          count: Number(r.cnt ?? 0),
-        });
-      }
-    }
+      .where(
+        sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate} AND ${saleRounds.saleMechanic} != 'reward'`,
+      )
+      .groupBy(saleRoundMemberStats.memberId);
+    const objektIndexAcc = new Map(
+      roundStats.map((r) => [
+        r.memberId,
+        { sum: Number(r.avg ?? 0), count: Number(r.count) },
+      ]),
+    );
 
     const allTimeBuyersByMember = new Map(
       allTimeMemberRows.map((r) => [r.memberId, r.uniquePaidBuyers] as const),

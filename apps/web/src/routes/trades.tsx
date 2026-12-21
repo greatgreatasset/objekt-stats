@@ -1,3 +1,4 @@
+import { PopularityChoice } from "../components/PopularityChoice";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowLeftRight, Search } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -12,8 +13,11 @@ export const Route = createFileRoute("/trades")({
   validateSearch: (search: Record<string, unknown>): { artist?: ArtistSlug } => ({
     artist: search.artist === "artms" ? "artms" : undefined,
   }),
-  loaderDeps: ({ search }) => ({ artist: search.artist ?? "triples" }),
-  loader: ({ deps }) => getTradesDashboard({ data: deps.artist }),
+  loaderDeps: ({ search }) => ({
+    artist: search.artist ?? "triples",
+    evidence: search.evidence,
+  }),
+  loader: ({ deps }) => getTradesDashboard({ data: deps }),
   head: ({ loaderData }) => {
     const name = loaderData?.artist?.name ?? "tripleS";
     return {
@@ -509,6 +513,7 @@ function TradesPage() {
         </section>
       ) : (
         <>
+          <PopularityChoice />
           {/* Member Leaderboard + Asymmetric Breakdown / Daily Activity Rail */}
           <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] items-start">
             <div className="rounded-lg border border-zinc-800/90 bg-[#121215]">
@@ -532,7 +537,7 @@ function TradesPage() {
                         : isGridTierMode
                           ? "Pure 2:1–6:1 swaps separating 8-card grid FCOs (101–116Z) from 4-card grid FCOs (117–120Z)."
                           : "Includes cross-class upgrades and M:N bundles up to 6:1."
-                      : "Secondary swap volume, average exchange rate (1.00× = parity), and primary sales delta."}
+                      : "Secondary swap volume, average exchange rate (1.00× = parity), and the difference from member-choice mint rank."}
                   </p>
                 </div>
 
@@ -708,7 +713,7 @@ function TradesPage() {
                             m.rankVsPrimary !== null &&
                             m.rankVsPrimary !== 0 && (
                               <span
-                                title={`Trade rank #${m.tradeRank} vs Primary Sales rank #${m.primarySalesRank}`}
+                                title={`Trade rank #${m.tradeRank} vs member-choice mint rank #${m.primarySalesRank}`}
                                 className={`font-mono text-[10px] ${
                                   m.rankVsPrimary > 0
                                     ? "text-emerald-400"
@@ -718,7 +723,7 @@ function TradesPage() {
                                 ({m.rankVsPrimary > 0
                                   ? `+${m.rankVsPrimary}`
                                   : m.rankVsPrimary}{" "}
-                                vs sales)
+                                vs mints)
                               </span>
                             )}
 

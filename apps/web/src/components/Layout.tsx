@@ -1,4 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
+import { PopularityChoice } from "./PopularityChoice";
 import {
   useEffect,
   useRef,
@@ -234,6 +235,8 @@ export function Layout({ children }: { children: ReactNode }) {
         id="content"
         className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-8"
       >
+        {(/^\/(?:artms|events)?\/?$/.test(path) ||
+          /^\/(?:members|rounds)(?:\/|$)/.test(path)) && <PopularityChoice />}
         {children}
       </main>
       <footer className="border-t border-zinc-800/80 bg-[#0a0a0c]">

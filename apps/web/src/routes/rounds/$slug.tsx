@@ -13,12 +13,14 @@ import { apolloCollectionUrl, apolloEventUrl } from "@objekt-stats/stats";
 import { getRoundDetail, getRoundSuccessors } from "../../lib/server/queries";
 
 export const Route = createFileRoute("/rounds/$slug")({
-  loader: async ({ params }) => {
-    const result = await getRoundDetail({ data: params.slug });
+  loaderDeps: ({ search }) => ({ evidence: search.evidence }),
+  loader: async ({ params, deps }) => {
+    const result = await getRoundDetail({ data: { id: params.slug, ...deps } });
     if (result && result.round.slug !== params.slug)
       throw redirect({
         to: "/rounds/$slug",
         params: { slug: result.round.slug },
+        search: { evidence: deps.evidence },
       });
     if (result) return result;
     const successors = await getRoundSuccessors({ data: params.slug });
@@ -214,25 +216,27 @@ function ReleaseView({
   );
 
   const nonPopularityReason =
-    round.saleMechanic === "unverified"
-      ? "Distribution details are pending. Mints count toward supply only."
-      : round.saleMechanic === "mixed"
-        ? "Includes probable Spin rewards. The paid share is unknown."
-        : round.saleMechanic === "solo_select"
-          ? "Single-member solo COSMO shop drop — excluded from cross-member Demand Index averages because only one member participated, while full sales, unique buyers, and per-card stats are tracked here."
-          : round.saleMechanic === "subscription"
-            ? "COSMO Talk Pass+ monthly subscriber drop — reflects recurring talk subscriptions rather than a one-off public shop drop."
-            : round.saleMechanic === "reward"
-              ? "Free event reward, set-completion bonus, promotional/tour drop, or Special Class (SCO) grid completion — not a paid public shop sale."
-              : round.saleMechanic === "physical_scan"
-                ? "Physical Objekt QR scan (A-series) — reflects album/merch code scans rather than digital shop sales."
-                : round.saleMechanic === "unit_random"
-                  ? "Random unit-pack draw — fans buy a unit pack and receive a random member from that unit."
-                  : round.saleMechanic === "random_pack"
-                    ? "Random member assignments cannot measure member choice."
-                    : round.saleMechanic === "dual_distribution"
-                      ? "Dual fanclub/follower airdrop + shop release — initial mass drop pulls member totals toward equal share."
-                      : "Excluded from member popularity trend averages.";
+    round.confidence === "probable"
+      ? "This release is included in Confirmed + probable. Its original member selector has not been independently verified."
+      : round.saleMechanic === "unverified"
+        ? "Distribution details are pending. Mints count toward supply only."
+        : round.saleMechanic === "mixed"
+          ? "Includes probable Spin rewards. The paid share is unknown."
+          : round.saleMechanic === "solo_select"
+            ? "Single-member solo COSMO shop drop — excluded from cross-member Demand Index averages because only one member participated, while full sales, unique buyers, and per-card stats are tracked here."
+            : round.saleMechanic === "subscription"
+              ? "COSMO Talk Pass+ monthly subscriber drop — reflects recurring talk subscriptions rather than a one-off public shop drop."
+              : round.saleMechanic === "reward"
+                ? "Free event reward, set-completion bonus, promotional/tour drop, or Special Class (SCO) grid completion — not a paid public shop sale."
+                : round.saleMechanic === "physical_scan"
+                  ? "Physical Objekt QR scan (A-series) — reflects album/merch code scans rather than digital shop sales."
+                  : round.saleMechanic === "unit_random"
+                    ? "Random unit-pack draw — fans buy a unit pack and receive a random member from that unit."
+                    : round.saleMechanic === "random_pack"
+                      ? "Random member assignments cannot measure member choice."
+                      : round.saleMechanic === "dual_distribution"
+                        ? "Dual fanclub/follower airdrop + shop release — initial mass drop pulls member totals toward equal share."
+                        : "Excluded from member popularity trend averages.";
 
   const copyRecap = async () => {
     const artistLabel = round.artistId === "artms" ? "ARTMS" : "tripleS";
@@ -359,7 +363,7 @@ function ReleaseView({
                     : "text-amber-400"
               }
             >
-              {releaseType(round.saleMechanic)} ·{" "}
+              {releaseType(round.saleMechanic, round.confidence)} ·{" "}
               {round.includeInPopularity ? "Ranked" : "Outside rankings"}
             </span>
           </div>
@@ -571,6 +575,15 @@ function ReleaseView({
         </div>
       )}
 
+      {round.confidence && round.includeInPopularity && (
+        <p className="rounded-lg border-l-2 border-[var(--accent)] bg-zinc-900/70 px-4 py-3 text-sm text-zinc-300">
+          {round.confidence === "confirmed"
+            ? "The sale schedule gave each member a separate purchase window."
+            : "Member choice is probable based on the reviewed shop listing and same-member deliveries across card numbers."}{" "}
+          These counts estimate demand. No purchase price or revenue is
+          inferred.
+        </p>
+      )}
       {!round.includeInPopularity && (
         <div className="rounded-lg border-l-2 border-l-amber-500/80 border border-zinc-800/90 bg-[#121215] px-4 py-3 text-xs text-zinc-400 space-y-0.5">
           <p className="font-semibold text-zinc-200">

@@ -260,7 +260,7 @@ function RoundsPage() {
                         r.ranked ? "text-[var(--accent)]" : "text-zinc-300"
                       }
                     >
-                      {releaseType(r.saleMechanic)}
+                      {releaseType(r.saleMechanic, r.confidence)}
                     </span>
                     <span className="col-span-2 min-w-0 break-words text-zinc-300 @max-[59rem]:row-start-4 @min-[59rem]:col-span-1">
                       {winners.length > 0 ? (

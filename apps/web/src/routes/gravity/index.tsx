@@ -1,3 +1,4 @@
+import { PopularityChoice } from "../../components/PopularityChoice";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
   ArrowRight,
@@ -30,6 +31,7 @@ export const Route = createFileRoute("/gravity/")({
   }),
   loaderDeps: ({ search }) => ({
     artist: search.artist ?? "triples",
+    evidence: search.evidence,
   }),
   loader: ({ deps }) => getGravityOverview({ data: deps }),
   head: ({ loaderData }) => {
@@ -37,7 +39,7 @@ export const Route = createFileRoute("/gravity/")({
     const totalComo = loaderData?.macro.totalComo ?? 0;
     const totalGravities = loaderData?.macro.totalGravities ?? 0;
     const title = `${artistName} Gravity & COMO Voting Analytics — Objekt Stats`;
-    const desc = `Track all ${totalGravities} ${artistName} Gravities and ${totalComo.toLocaleString()} COMO burned on Polygon, Abstract and Base with indexed results, concentration, unique supporters per candidate, top voters, and member backing vs. Objekt sales.`;
+    const desc = `Track all ${totalGravities} ${artistName} Gravities and ${totalComo.toLocaleString()} COMO burned on Polygon, Abstract and Base with indexed results, concentration, unique supporters per candidate, top voters, and member backing vs. Objekt demand.`;
     return {
       meta: [
         { title },
@@ -379,10 +381,30 @@ function GravityOverviewPage() {
       <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/80 pb-3">
         {(
           [
-            { id: "archive", label: "Gravity Archive", icon: Vote, count: data.archive.length },
-            { id: "economy", label: "COMO and supporters", icon: Flame, count: data.whaleFlips.length },
-            { id: "voters", label: "All-Time Top Voters", icon: Crown, count: data.topAllTimeVoters.length },
-            { id: "members", label: "Member Backing vs. Sales", icon: Scale, count: scatterMembers.length },
+            {
+              id: "archive",
+              label: "Gravity Archive",
+              icon: Vote,
+              count: data.archive.length,
+            },
+            {
+              id: "economy",
+              label: "COMO and supporters",
+              icon: Flame,
+              count: data.whaleFlips.length,
+            },
+            {
+              id: "voters",
+              label: "All-Time Top Voters",
+              icon: Crown,
+              count: data.topAllTimeVoters.length,
+            },
+            {
+              id: "members",
+              label: "Member Backing vs. Demand",
+              icon: Scale,
+              count: scatterMembers.length,
+            },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -1041,11 +1063,12 @@ function GravityOverviewPage() {
       {/* TAB 4: MEMBER GRAVITY BACKING VS. OBJEKT SALES */}
       {activeTab === "members" && (
         <section className="space-y-6">
+          <PopularityChoice />
           <div className="grid gap-4 lg:grid-cols-3">
             <div className="rounded-xl border border-zinc-800/90 bg-[#111114] p-4 space-y-1">
               <div className="text-xs text-zinc-500 flex items-center gap-1.5">
                 <TrendingUp className="h-3.5 w-3.5 text-sky-400" />
-                Gravity ↔ Objekt Sales Correlation
+                Gravity ↔ Objekt Demand Correlation
               </div>
               <div className="flex items-baseline gap-3 pt-1">
                 <span className="font-mono text-2xl font-bold text-white tabular-nums">
@@ -1060,9 +1083,10 @@ function GravityOverviewPage() {
                 )}
               </div>
               <p className="text-[11px] text-zinc-500 pt-1">
-                Compares each member’s normalized Relative Backing Index (1.00× =
-                poll average) in solo member-selection Gravities against their
-                paid Objekt Sales Relative Share Index.
+                Compares each member’s normalized Relative Backing Index (1.00×
+                = poll average) in solo member-selection Gravities against their
+                average share of mints in ranked member-choice drops, relative
+                to the group average.
               </p>
             </div>
 
@@ -1133,12 +1157,12 @@ function GravityOverviewPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
-                    Gravity Backing Index vs. Objekt Sales Index
+                    Gravity Backing Index vs. Objekt Demand Index
                   </h3>
                   <p className="text-xs text-zinc-400">
-                    Above the dashed diagonal = fans pour disproportionately more
-                    COMO into this member during Gravities than their Objekt
-                    sales share predicts.
+                    Above the dashed diagonal = fans pour disproportionately
+                    more COMO into this member during Gravities than their
+                    Objekt mint share predicts.
                   </p>
                 </div>
                 {hoveredMemberId && (() => {
@@ -1162,7 +1186,7 @@ function GravityOverviewPage() {
                   viewBox="0 0 640 340"
                   className="w-full max-w-3xl h-80 mx-auto"
                   role="img"
-                  aria-label="Member Gravity backing vs Objekt sales scatter plot"
+                  aria-label="Member Gravity backing vs Objekt demand scatter plot"
                 >
                   {/* Plot bounds: x=[60..600], y=[20..290] */}
                   {[0.5, 1.0, 1.5, 2.0]
@@ -1228,7 +1252,7 @@ function GravityOverviewPage() {
                     fill="#a1a1aa"
                     fontSize={11}
                   >
-                    Objekt Sales Relative Share Index (1.00× = mean)
+                    Objekt Demand Relative Share Index (1.00× = mean)
                   </text>
                   <text
                     x={16}

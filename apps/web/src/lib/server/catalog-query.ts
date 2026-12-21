@@ -6,6 +6,7 @@ import {
   type CatalogSearch,
 } from "../catalog";
 import { readBaseHealth } from "./integrity";
+import { rankingScope } from "./popularity";
 
 const pageSize = 30;
 const order: Record<keyof typeof catalogSorts, string> = {
@@ -58,9 +59,17 @@ type Leader = {
 
 // All card-specific terms must match ONE component. In particular S1 cannot
 // match S10, or a 309Z that belongs only to another member of the same set.
-function where(search: CatalogSearch) {
+function where(search: CatalogSearch, ids: string, reviewed: string) {
   const values: (string | number)[] = [search.artist ?? "triples"];
   const conditions = ["r.artist_id=?", predicates[search.filter ?? "all"]];
+  if (search.filter === "popularity") {
+    conditions[1] =
+      "(r.include_in_popularity=1 OR r.slug IN (SELECT value FROM json_each(?)))";
+    values.push(ids);
+  } else if (search.filter === "unverified") {
+    conditions.push("r.slug NOT IN (SELECT value FROM json_each(?))");
+    values.push(reviewed);
+  }
   if (search.season) {
     conditions.push("r.season=?");
     values.push(search.season);
@@ -104,7 +113,12 @@ function where(search: CatalogSearch) {
 
 export async function readCatalog(db: D1Database, search: CatalogSearch) {
   const artist = search.artist ?? "triples";
-  const match = where(search);
+  const scope = await rankingScope(db, artist, search.evidence === "confirmed");
+  const match = where(
+    search,
+    scope.ids,
+    JSON.stringify([...scope.levels.keys()]),
+  );
   const [counts, seasons, base] = await Promise.all([
     db
       .prepare(`SELECT count(*) total FROM sale_rounds r WHERE ${match.sql}`)
@@ -112,10 +126,10 @@ export async function readCatalog(db: D1Database, search: CatalogSearch) {
       .first<{ total: number }>(),
     db
       .prepare(
-        `SELECT season,count(*) n,sum(include_in_popularity) ranked,sum(${predicates.solo}) solo
+        `SELECT season,count(*) n,sum(include_in_popularity=1 OR slug IN (SELECT value FROM json_each(?))) ranked,sum(${predicates.solo}) solo
       FROM sale_rounds r WHERE artist_id=? GROUP BY season`,
       )
-      .bind(artist)
+      .bind(scope.ids, artist)
       .all<{ season: string; n: number; ranked: number; solo: number }>(),
     db
       .prepare(
@@ -173,6 +187,8 @@ export async function readCatalog(db: D1Database, search: CatalogSearch) {
     ),
     releases: rows.results.map((r) => ({
       ...r,
+      confidence: scope.levels.get(r.slug),
+      ranked: scope.added.has(r.slug) ? 1 : r.ranked,
       leaders: leaders.results.filter((l) => l.slug === r.slug),
     })),
   };

@@ -3,7 +3,9 @@ import { OverviewView } from "../components/OverviewView";
 import { getArtistOverview } from "../lib/server/queries";
 
 export const Route = createFileRoute("/artms")({
-  loader: () => getArtistOverview({ data: "artms" }),
+  loaderDeps: ({ search }) => ({ evidence: search.evidence }),
+  loader: ({ deps }) =>
+    getArtistOverview({ data: { artist: "artms", ...deps } }),
   component: ArtmsPage,
 });
 

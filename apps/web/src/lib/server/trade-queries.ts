@@ -20,7 +20,7 @@ import {
   computeEditionGridSupply,
   type GridEditionId,
 } from "@objekt-stats/stats";
-import type { ArtistSlug } from "./queries";
+import { artistRequest, rankingScope } from "./popularity";
 
 function displayedRates(row: {
   avgExchangeRate: number;
@@ -30,10 +30,6 @@ function displayedRates(row: {
     avgExchangeRate: Math.round(row.avgExchangeRate * 10000) / 10000,
     sameClassAvgRate: Math.round(row.sameClassAvgRate * 10000) / 10000,
   };
-}
-
-function normalizeArtist(input?: string): ArtistSlug {
-  return input === "artms" ? "artms" : "triples";
 }
 
 export interface TradeLegSummary {
@@ -75,8 +71,8 @@ function safeParseLegSummary(raw: string): TradeLegSummary[] {
 }
 
 export const getTradesDashboard = createServerFn({ method: "GET" })
-  .validator((artistId?: string) => normalizeArtist(artistId))
-  .handler(async ({ data: artistId }) => {
+  .validator(artistRequest)
+  .handler(async ({ data: { artistId, confirmedOnly } }) => {
     const db = createDb(env.DB);
 
     const [artist] = await db
@@ -92,7 +88,8 @@ export const getTradesDashboard = createServerFn({ method: "GET" })
       .orderBy(asc(members.memberOrder));
     const memberById = new Map(memberList.map((m) => [m.id, m]));
 
-    // Primary popularity-round ranking for comparison (Trade Rank vs Primary Sales Rank)
+    // Only the comparison changes. Trade volume and rates use the same swaps.
+    const scope = await rankingScope(env.DB, artistId, confirmedOnly);
     const primaryTotalsRows = await db
       .select({
         memberId: saleRoundMemberStats.memberId,
@@ -104,9 +101,7 @@ export const getTradesDashboard = createServerFn({ method: "GET" })
         saleRounds,
         eq(saleRounds.slug, saleRoundMemberStats.roundSlug),
       )
-      .where(
-        sql`${saleRounds.artistId} = ${artistId} AND ${saleRounds.includeInPopularity} = 1`,
-      )
+      .where(sql`${saleRounds.artistId} = ${artistId} AND ${scope.predicate}`)
       .groupBy(saleRoundMemberStats.memberId);
 
     const sortedPrimary = [...primaryTotalsRows].sort(

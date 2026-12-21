@@ -11,3 +11,4 @@ export * from "./spins.js";
 export * from "./trades.js";
 export * from "./wallet-cost.js";
 export * from "./releases.js";
+export * from "./release-holds.js";
